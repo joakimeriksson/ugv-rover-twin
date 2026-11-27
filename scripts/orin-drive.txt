@@ -1,0 +1,15 @@
+wait-serial TEGRA234_BOOT_OK
+serial exec 3<>/dev/ttyTHS1; stty raw -echo 115200 <&3; (cat <&3 > /tmp/esp.log &); echo "LINK_" "READY"\r
+wait-serial LINK_ READY
+serial for i in $(seq 1 300); do grep -q '"T":1001' /tmp/esp.log && break; sleep 0.1; done; echo "BASE_" "UP"\r
+wait-serial BASE_ UP
+# A square, closed on the firmware's own odometry (odl/odr in cm, from its encoders): each leg runs
+# until the wheels have rolled 100 cm, each turn in place until the wheels differ by a quarter turn of
+# the 17.2 cm track (pi/2 * 17.2 = 27 cm). Commands go out every 0.2 s, inside the 3 s heartbeat.
+serial od() { tail -n 20 /tmp/esp.log | grep '"T":1001' | tail -1 | sed 's/.*"odl":\([-0-9.]*\).*"odr":\([-0-9.]*\).*/\1 \2/'; }\r
+serial run() { set -- $1 $2 $3 $4 $(od); l0=$5; r0=$6; while :; do set -- $1 $2 $3 $4 $(od); awk -v m=$4 -v l=$5 -v r=$6 -v l0=$l0 -v r0=$r0 -v t=$3 'BEGIN{a=l-l0; b=r-r0; v=(m=="fwd")?(a+b)/2:(b-a); exit !(v<t)}' || break; printf '{"T":1,"L":%s,"R":%s}\n' $1 $2 >&3; sleep 0.2; done; printf '{"T":1,"L":0,"R":0}\n' >&3; sleep 1; }\r
+serial for leg in 1 2 3 4; do run 0.3 0.3 100 fwd; run -0.1 0.1 27 turn; echo "LEG_ $leg"; done; echo "SQUARE_" "DONE"\r
+wait-serial SQUARE_ DONE
+serial od; echo "RES" "ULT=OK"\r
+wait-serial RESULT=
+quit

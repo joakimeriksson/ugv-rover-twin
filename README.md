@@ -36,6 +36,19 @@ sh firmware/fetch.sh && (cd firmware/build-src && pio run)   # the ESP32 firmwar
 sh run-link.sh                                                 # both emulators; the Orin drives and reads back
 ```
 
+### See it in 3D
+
+```sh
+sh run-viewer.sh            # the ESP32 + a bridge on its UART wire; opens http://127.0.0.1:8000/ (drive with WASD)
+ORIN=1 sh run-viewer.sh     # ... and the emulated Orin boots Linux and drives a square over /dev/ttyTHS1
+```
+
+`viewer/bridge.py` passes the UART bytes through and turns the firmware's own odometry
+(`odl`/`odr`) into a pose. The page draws Waveshare's rover model (URDF and STL meshes
+from [ugv_ws](https://github.com/waveshareteam/ugv_ws), Apache-2.0, fetched by
+`viewer/fetch-model.sh`) and the firmware's live feedback. The page can drive the rover too, as a
+second host would. The pose comes from odometry, not physics: wheel slip and the IMU's heading are step 2.
+
 `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.
 

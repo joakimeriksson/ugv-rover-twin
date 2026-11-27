@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rover View</title>
+<style>
+  :root { --bg: #0f1216; --panel: rgba(18, 22, 28, 0.86); --ink: #e6e9ee; --dim: #8a94a3; --accent: #f2a541; --ok: #59c27b; --bad: #e0605a; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; }
+  canvas { display: block; }
+  .hud { position: fixed; top: 16px; left: 16px; background: var(--panel); border: 1px solid #2a313b; border-radius: 8px; padding: 12px 14px; min-width: 250px; max-width: calc(100vw - 64px); }
+  .hud h1 { font-size: 13px; margin: 0 0 8px; letter-spacing: .04em; color: var(--accent); font-weight: 600; }
+  .row { display: flex; justify-content: space-between; gap: 16px; }
+  .row span:first-child { color: var(--dim); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); margin-right: 6px; vertical-align: 1px; }
+  .dot.on { background: var(--ok); }
+  .keys { position: fixed; bottom: 16px; left: 16px; background: var(--panel); border: 1px solid #2a313b; border-radius: 8px; padding: 10px 14px; color: var(--dim); max-width: calc(100vw - 64px); }
+  kbd { color: var(--ink); border: 1px solid #3a4350; border-radius: 4px; padding: 0 5px; }
+  .log:empty { display: none; }
+  .log { position: fixed; bottom: 16px; right: 16px; width: min(420px, calc(100vw - 64px)); max-height: 30vh; overflow: hidden; background: var(--panel); border: 1px solid #2a313b; border-radius: 8px; padding: 10px 14px; color: var(--dim); white-space: pre-wrap; word-break: break-all; font-size: 11px; }
+  @media (max-width: 700px) { .log { display: none; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div class="hud">
+  <h1>UGV ROVER · emulated ESP32 + Orin</h1>
+  <div class="row"><span>ESP32 feedback</span><span><i class="dot" id="link"></i><span id="rate">–</span></span></div>
+  <div class="row"><span>Orin on the wire</span><span><i class="dot" id="orin"></i><span id="orinTxt">no</span></span></div>
+  <div class="row"><span>wheel speed L / R</span><span id="spd">–</span></div>
+  <div class="row"><span>odometry L / R</span><span id="od">–</span></div>
+  <div class="row"><span>pose x, y, θ</span><span id="pose">–</span></div>
+  <div class="row"><span>battery</span><span id="bat">–</span></div>
+  <div class="row"><span>IMU accel z</span><span id="az">–</span></div>
+  <div class="row"><span>last command</span><span id="cmd">–</span></div>
+</div>
+<div class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows drive · <kbd>Space</kbd> stop · <kbd>F</kbd> follow camera · <kbd>R</kbd> reset pose</div>
+<div class="log" id="log"></div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { STLLoader } from "three/addons/loaders/STLLoader.js";
+
+const WHEEL_R = 0.04;
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);               // ROS: z up, x forward
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0f1216);
+scene.fog = new THREE.Fog(0x0f1216, 6, 18);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(-1.2, -1.2, 0.9);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0, 0.08); controls.enableDamping = true;
+addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x20242a, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(2, -3, 5); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4 });
+scene.add(sun, sun.target);
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x1a1f26, roughness: 0.95 }));
+floor.receiveShadow = true; scene.add(floor);
+const grid = new THREE.GridHelper(40, 80, 0x5a6878, 0x3a4450); grid.rotation.x = Math.PI / 2; grid.position.z = 0.002; scene.add(grid);
+for (const [x, y, c] of [[2, 1, 0xf2a541], [2, -1.2, 0x4ea1d3], [-1.5, 1.5, 0x59c27b], [3.5, 0, 0xc75dd6]]) {
+  const b = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
+  b.position.set(x, y, 0.15); b.castShadow = b.receiveShadow = true; scene.add(b);
+}
+
+// --- the rover, from Waveshare's URDF ---
+const rover = new THREE.Group(); scene.add(rover);
+const wheels = [];                                     // { motion, axis, side }
+const vec = s => (s || "0 0 0").trim().split(/\s+/).map(Number);
+const place = (obj, origin) => {
+  if (!origin) return;
+  obj.position.fromArray(vec(origin.getAttribute("xyz")));
+  const [r, p, y] = vec(origin.getAttribute("rpy"));
+  obj.rotation.set(r, p, y, "ZYX");                     // URDF fixed-axis roll, pitch, yaw
+};
+async function loadRover() {
+  const doc = new DOMParser().parseFromString(await (await fetch("model/ugv_rover.urdf")).text(), "application/xml");
+  const links = {}, loader = new STLLoader();
+  for (const l of doc.querySelectorAll("robot > link")) {
+    const g = new THREE.Group(); g.name = l.getAttribute("name"); links[g.name] = g;
+    const vis = l.querySelector("visual"); const mesh = vis && vis.querySelector("mesh");
+    if (!mesh) continue;
+    const rgba = vec(vis.querySelector("color")?.getAttribute("rgba") || "0.7 0.7 0.7 1");
+    const holder = new THREE.Group(); place(holder, vis.querySelector("origin")); g.add(holder);
+    const url = mesh.getAttribute("filename").replace("package://ugv_description/", "model/");
+    loader.load(url, geo => {
+      geo.computeVertexNormals();
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: new THREE.Color(rgba[0], rgba[1], rgba[2]), metalness: 0.35, roughness: 0.5 }));
+      m.castShadow = m.receiveShadow = true; holder.add(m);
+    });
+  }
+  const children = new Set();
+  for (const j of doc.querySelectorAll("robot > joint")) {
+    const parent = links[j.querySelector("parent").getAttribute("link")], child = links[j.querySelector("child").getAttribute("link")];
+    const frame = new THREE.Group(); place(frame, j.querySelector("origin"));
+    const motion = new THREE.Group(); frame.add(motion); motion.add(child); parent.add(frame); children.add(child.name);
+    const name = j.getAttribute("name");
+    if (j.getAttribute("type") === "continuous" && /wheel/.test(name))
+      wheels.push({ motion, axis: new THREE.Vector3(...vec(j.querySelector("axis")?.getAttribute("xyz") || "0 1 0")).normalize(), side: name.startsWith("left") ? 0 : 1 });
+  }
+  for (const [n, g] of Object.entries(links)) if (!children.has(n)) rover.add(g);
+}
+loadRover();
+
+// trail
+const trailPts = [], TRAIL = 4000;
+const trailGeo = new THREE.BufferGeometry(); trailGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL * 3), 3));
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xf2a541 })); trail.frustumCulled = false; scene.add(trail);
+function addTrail(x, y) {
+  const last = trailPts[trailPts.length - 1];
+  if (last && Math.hypot(last[0] - x, last[1] - y) < 0.01) return;
+  trailPts.push([x, y]); if (trailPts.length > TRAIL) trailPts.shift();
+  const a = trailGeo.attributes.position.array;
+  trailPts.forEach(([px, py], i) => { a[i * 3] = px; a[i * 3 + 1] = py; a[i * 3 + 2] = 0.005; });
+  trailGeo.attributes.position.needsUpdate = true; trailGeo.setDrawRange(0, trailPts.length);
+}
+
+// --- live state from the bridge ---
+const target = { x: 0, y: 0, th: 0, odl: 0, odr: 0 }, shown = { ...target };
+let lastFb = 0, fbTimes = [];
+const $ = id => document.getElementById(id);
+const logEl = $("log"), logLines = [];
+const es = new EventSource("events");
+es.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.log) { logLines.push(m.log); if (logLines.length > 14) logLines.shift(); logEl.textContent = logLines.join("\n"); return; }
+  Object.assign(target, { x: m.x, y: m.y, th: m.th, odl: m.odl, odr: m.odr });
+  const now = performance.now(); lastFb = now; fbTimes.push(now); while (fbTimes.length && now - fbTimes[0] > 2000) fbTimes.shift();
+  const f = m.fb;
+  $("spd").textContent = `${(+f.L).toFixed(2)} / ${(+f.R).toFixed(2)} m/s`;
+  $("od").textContent = `${m.odl.toFixed(2)} / ${m.odr.toFixed(2)} m`;
+  $("pose").textContent = `${m.x.toFixed(2)}, ${m.y.toFixed(2)}, ${(Math.atan2(Math.sin(m.th), Math.cos(m.th)) * 180 / Math.PI).toFixed(0)}°`;
+  $("bat").textContent = f.v !== undefined ? `${(f.v / 100).toFixed(2)} V` : "–";
+  $("az").textContent = f.az !== undefined ? `${f.az}` : "–";
+  $("cmd").textContent = m.cmd.src === "-" ? "–" : `${m.cmd.src}: ${m.cmd.line.slice(0, 32)}`;
+  $("orin").classList.toggle("on", m.orin); $("orinTxt").textContent = m.orin ? "connected" : "no";
+};
+
+// --- driving from the page (closed-loop speed command, m/s; the firmware stops after 3 s without one) ---
+const keys = new Set();
+const send = msg => fetch("cmd", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(msg) }).catch(() => {});
+let wasMoving = false;
+setInterval(() => {
+  const k = c => keys.has(c);
+  const v = (k("KeyW") || k("ArrowUp") ? 0.4 : 0) - (k("KeyS") || k("ArrowDown") ? 0.4 : 0);
+  const w = (k("KeyA") || k("ArrowLeft") ? 0.25 : 0) - (k("KeyD") || k("ArrowRight") ? 0.25 : 0);
+  if (v || w) { send({ T: 1, L: +(v - w).toFixed(2), R: +(v + w).toFixed(2) }); wasMoving = true; }
+  else if (wasMoving) { send({ T: 1, L: 0, R: 0 }); wasMoving = false; }
+}, 150);
+let follow = true;
+addEventListener("keydown", e => {
+  if (e.code === "Space") { keys.clear(); send({ T: 1, L: 0, R: 0 }); }
+  else if (e.code === "KeyF") follow = !follow;
+  else if (e.code === "KeyR") { fetch("reset", { method: "POST" }); trailPts.length = 0; trailGeo.setDrawRange(0, 0); }
+  else keys.add(e.code);
+  if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
+});
+addEventListener("keyup", e => keys.delete(e.code));
+addEventListener("blur", () => keys.clear());
+
+// --- render: ease toward the latest feedback (it arrives at the firmware's rate) ---
+const clock = new THREE.Clock(); const prev = new THREE.Vector3();
+renderer.setAnimationLoop(() => {
+  const k = 1 - Math.exp(-clock.getDelta() * 12);
+  let dth = target.th - shown.th; dth = Math.atan2(Math.sin(dth), Math.cos(dth));
+  shown.x += (target.x - shown.x) * k; shown.y += (target.y - shown.y) * k; shown.th += dth * k;
+  shown.odl += (target.odl - shown.odl) * k; shown.odr += (target.odr - shown.odr) * k;
+  prev.copy(rover.position);
+  rover.position.set(shown.x, shown.y, 0); rover.rotation.z = shown.th;
+  for (const w of wheels) {
+    const a = (w.side ? shown.odr : shown.odl) / WHEEL_R;
+    w.motion.quaternion.setFromAxisAngle(w.axis, w.axis.y ? a / w.axis.y : a);
+  }
+  addTrail(shown.x, shown.y);
+  if (follow) { const d = rover.position.clone().sub(prev); camera.position.add(d); controls.target.set(shown.x, shown.y, 0.08); }
+  sun.position.set(shown.x + 2, shown.y - 3, 5); sun.target.position.set(shown.x, shown.y, 0);
+  const live = performance.now() - lastFb < 1500;
+  $("link").classList.toggle("on", live);
+  $("rate").textContent = live ? `${(fbTimes.length / 2).toFixed(0)} Hz` : "waiting";
+  controls.update(); renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
