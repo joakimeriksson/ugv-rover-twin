@@ -70,7 +70,17 @@ voltage: Waveshare's ROS firmware reports centivolts (`ugv_advance.h`: `loadVolt
 their Jetson app shows the number as volts. Both are unmodified, so a real rover with this
 firmware and app would show the same.
 
-Not there yet: the cameras' video (the page's video stays empty), the lidar on USB, the pan-tilt servos.
+The lidar is there too. `sim.py --lidar` serves the simulated scan as the D500's own byte stream
+(LD19 protocol: 47-byte packets, 12 points each, CRC-8). The Orin's `--usb-serial` turns it into a
+USB serial port, `/dev/ttyACM0` at 230400 baud, which Waveshare's `ld19.launch.py` opens.
+Angles follow the URDF's lidar mount (turned +90°) and the driver's `laser_scan_dir: True`.
+
+Waveshare's ROS 2 workspace (`~/ugv_ws`) runs in a Docker container (an `nvidia/cuda:11.8`
+Ubuntu 22.04 image), not on the host system. Starting it under emulation has not been tried yet,
+so their ROS nodes (lidar, SLAM, navigation) have not run here.
+
+Not there yet: the cameras' video (the page's video stays empty), the ROS 2 container, the pan-tilt
+servos.
 
 `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.
