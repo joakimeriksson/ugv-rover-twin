@@ -17,6 +17,7 @@
   .keys { position: fixed; bottom: 16px; left: 16px; background: var(--panel); border: 1px solid #2a313b; border-radius: 8px; padding: 10px 14px; color: var(--dim); max-width: calc(100vw - 64px); }
   kbd { color: var(--ink); border: 1px solid #3a4350; border-radius: 4px; padding: 0 5px; }
   .log:empty { display: none; }
+  .pip { position: fixed; color: var(--dim); font-size: 11px; text-align: right; }
   .log { position: fixed; bottom: 16px; right: 16px; width: min(420px, calc(100vw - 64px)); max-height: 30vh; overflow: hidden; background: var(--panel); border: 1px solid #2a313b; border-radius: 8px; padding: 10px 14px; color: var(--dim); white-space: pre-wrap; word-break: break-all; font-size: 11px; }
   @media (max-width: 700px) { .log { display: none; } }
 </style>
@@ -77,6 +78,7 @@ for (const [x, y, c] of [[2, 1, 0xf2a541], [2, -1.2, 0x4ea1d3], [-1.5, 1.5, 0x59
 // --- the rover, from Waveshare's URDF ---
 const rover = new THREE.Group(); scene.add(rover);
 const wheels = [];                                     // { motion, axis, side }
+const roverLinks = {};
 const vec = s => (s || "0 0 0").trim().split(/\s+/).map(Number);
 const place = (obj, origin) => {
   if (!origin) return;
@@ -86,7 +88,7 @@ const place = (obj, origin) => {
 };
 async function loadRover() {
   const doc = new DOMParser().parseFromString(await (await fetch("model/ugv_rover.urdf")).text(), "application/xml");
-  const links = {}, loader = new STLLoader();
+  const links = roverLinks, loader = new STLLoader();
   for (const l of doc.querySelectorAll("robot > link")) {
     const g = new THREE.Group(); g.name = l.getAttribute("name"); links[g.name] = g;
     const vis = l.querySelector("visual"); const mesh = vis && vis.querySelector("mesh");
@@ -112,6 +114,19 @@ async function loadRover() {
   for (const [n, g] of Object.entries(links)) if (!children.has(n)) rover.add(g);
 }
 loadRover();
+
+// --- the rover's cameras, looking along the base's +x (the pan-tilt sits at zero: its ST3215 servos are not modelled) ---
+// Pan-tilt camera: the product page's 5MP, 175 degree wide-angle, drawn as a 120 degree-wide pinhole (a pinhole cannot
+// show 175). Front: the OAK-D Lite colour camera, about 69 degrees wide.
+const vfov = (hdeg, aspect) => 2 * Math.atan(Math.tan(hdeg * Math.PI / 360) / aspect) * 180 / Math.PI;
+const toCam = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+  new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(-1, 0, 0)));  // camera -z = base +x, +y = up
+const pips = [
+  { link: "pt_camera_link", label: "pan-tilt camera (5MP, wide)", cam: new THREE.PerspectiveCamera(vfov(120, 4 / 3), 4 / 3, 0.02, 60) },
+  { link: "3d_camera_link", label: "front depth camera (OAK-D Lite RGB)", cam: new THREE.PerspectiveCamera(vfov(69, 4 / 3), 4 / 3, 0.02, 60) },
+];
+for (const p of pips) { p.el = document.createElement("div"); p.el.className = "pip"; p.el.textContent = p.label; document.body.appendChild(p.el); }
+const tmpV = new THREE.Vector3();
 
 // trail
 const trailPts = [], TRAIL = 4000;
@@ -188,7 +203,18 @@ renderer.setAnimationLoop(() => {
   const live = performance.now() - lastFb < 1500;
   $("link").classList.toggle("on", live);
   $("rate").textContent = live ? `${(fbTimes.length / 2).toFixed(0)} Hz` : "waiting";
-  controls.update(); renderer.render(scene, camera);
+  controls.update();
+  renderer.setScissorTest(false); renderer.setViewport(0, 0, innerWidth, innerHeight); renderer.render(scene, camera);
+  const pw = Math.round(Math.min(320, innerWidth * 0.3)), ph = Math.round(pw * 3 / 4);
+  pips.forEach((p, i) => {
+    const l = roverLinks[p.link]; if (!l) return;
+    l.getWorldPosition(tmpV); p.cam.position.copy(tmpV);
+    p.cam.quaternion.copy(rover.quaternion).multiply(toCam);
+    const x = innerWidth - pw - 16, top = 16 + i * (ph + 26);
+    Object.assign(p.el.style, { left: x + "px", top: top + ph + 2 + "px", width: pw + "px" });
+    renderer.setViewport(x, innerHeight - top - ph, pw, ph); renderer.setScissor(x, innerHeight - top - ph, pw, ph);
+    renderer.setScissorTest(true); renderer.render(scene, p.cam);
+  });
 });
 </script>
 </body>

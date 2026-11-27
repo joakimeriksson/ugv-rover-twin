@@ -20,6 +20,7 @@ class Rover:
         self.lock = threading.Lock()
         self.esp = None
         self.orin = None
+        self.orin_q = None
         self.clients = []
         self.x = self.y = self.th = 0.0
         self.last_od = None
@@ -68,10 +69,10 @@ def esp_loop(r, host, port):
             try: data = s.recv(4096)
             except OSError: data = b""
             if not data: break
-            with r.lock: orin = r.orin
-            if orin is not None:
-                try: orin.sendall(data)
-                except OSError: pass
+            with r.lock: oq = r.orin_q
+            if oq is not None:
+                try: oq.put_nowait(data)          # a host that stops reading loses bytes, as on a wire
+                except queue.Full: pass
             buf += data
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
@@ -93,13 +94,24 @@ def orin_loop(r, host, port):
     while True:
         c, _ = srv.accept()
         print("[bridge] Orin connected", flush=True)
-        with r.lock: r.orin = c
+        q = queue.Queue(maxsize=64)
+        def writer():
+            while True:
+                data = q.get()
+                if data is None: return
+                try: c.sendall(data)
+                except OSError: return
+        threading.Thread(target=writer, daemon=True).start()
+        with r.lock: r.orin, r.orin_q = c, q
         while True:
             try: data = c.recv(4096)
             except OSError: data = b""
             if not data: break
             r.send_esp(data, "orin")
-        with r.lock: r.orin = None
+        with r.lock: r.orin, r.orin_q = None, None
+        try: q.put_nowait(None)
+        except queue.Full: pass
+        c.close()
         print("[bridge] Orin disconnected", flush=True)
 
 def make_handler(r, root):
