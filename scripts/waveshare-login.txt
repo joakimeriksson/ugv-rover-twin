@@ -1,0 +1,8 @@
+# Log in to Waveshare's image and show what their app (ugv_jetson/app.py) is doing on the rover link.
+wait-serial login:
+serial jetson\r
+wait-serial Password:
+serial jetson\r
+wait-serial $ 
+serial sleep 20; pgrep -af app.py | tail -1; tail -n 15 ~/ugv.log; echo "APP_" "CHECKED"\r
+wait-serial APP_ CHECKED

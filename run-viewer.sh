@@ -5,6 +5,8 @@
 #
 #   sh run-viewer.sh            ESP32 + bridge; drive from the page (WASD)
 #   ORIN=1 sh run-viewer.sh     ... and the emulated Orin connects and runs scripts/orin-drive.txt
+#   WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
+#                               ... the Orin boots Waveshare's own image instead (login jetson/jetson)
 #
 # Inputs as run-link.sh (SBC_EMU, ESP32SIM, ESP32_ROM); HTTP (default 127.0.0.1:8000).
 set -eu
@@ -30,7 +32,18 @@ sleep 1
 echo "open http://$HTTP/  (logs in $out/)"
 [ "${NO_OPEN:-0}" = 1 ] || { command -v open >/dev/null && open "http://$HTTP/"; } || true
 
-if [ "${ORIN:-0}" = 1 ]; then
+if [ -n "${WAVESHARE_IMAGE:-}" ]; then
+    # Waveshare's own Jetson Orin image (UGV_Rover_jetson_ros2.img, from their UGV Rover Jetson
+    # Orin ROS2 wiki), unmodified: its kernel (extracted by scripts/waveshare-kernel.sh), its disk as a
+    # copy-on-write USB drive. Their app (ugv_jetson/app.py) starts from cron and opens /dev/ttyTHS1.
+    k=$here/cache/waveshare-orin
+    test -s "$k/Image" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
+    "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
+        --bpmp on --uart-driver tegra --rover-uart 127.0.0.1:5500 \
+        --usb-drive "$WAVESHARE_IMAGE" --kernel "$k/Image" \
+        --append "earlycon=pl011,mmio32,0x031d0000 console=ttyAMA0,115200 root=PARTUUID=$(cat "$k/partuuid") rw rootwait rootfstype=ext4 net.ifnames=0" \
+        ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
+elif [ "${ORIN:-0}" = 1 ]; then
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
         --bpmp on --uart-driver tegra --rover-uart 127.0.0.1:5500 \
         --kernel "$SBC_EMU/cache/jetson-r3644/Image" \

@@ -12,9 +12,10 @@ drives the base with Waveshare's JSON commands (`{"T":1,"L":0.3,"R":0.3}`). The 
 its base feedback (`{"T":1001,...}`: wheel speeds and odometry from the encoders, IMU, battery).
 Here the wire is a TCP socket: esp32sim's `--uart-tcp` listens, sbc-emu's `--rover-uart` connects.
 
-Step 2 puts both in a physics simulation: the board's `Drive` (esp32sim,
-`esp32/src/board/general_driver.rs`) carries the motor drive out and the wheel speeds in, and the
-IMU model takes a pose.
+Step 2 puts both in a physics simulation: esp32sim's `--board waveshare-ros-driver,sim=HOST:PORT`
+(`esp32/src/board/rover_sim.rs`) sends the H-bridge duty and encoder readings out and takes the
+wheel speeds, the IMU's pose and rates and the battery's voltage and current in. `viewer/sim.py`
+is that simulation.
 
 ## Hardware sources
 
@@ -27,7 +28,7 @@ IMU model takes a pose.
 - Waveshare publishes no motor data: no gear ratio, no-load rpm or current. The motor response is therefore a model:
   - the motor stalls below the firmware's minimum PWM;
   - it reaches full speed with a 50 ms time constant.
-  - Step 2 replaces this with physics.
+  - With the simulation linked, `viewer/sim.py`'s skid-steer physics replaces this model.
 
 ## Run
 
@@ -39,15 +40,30 @@ sh run-link.sh                                                 # both emulators;
 ### See it in 3D
 
 ```sh
-sh run-viewer.sh            # the ESP32 + a bridge on its UART wire; opens http://127.0.0.1:8000/ (drive with WASD)
+sh run-viewer.sh            # the ESP32 + the simulation; opens http://127.0.0.1:8000/ (drive with WASD)
 ORIN=1 sh run-viewer.sh     # ... and the emulated Orin boots Linux and drives a square over /dev/ttyTHS1
+WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
+                            # ... the Orin boots Waveshare's own image instead (login jetson/jetson)
 ```
 
-`viewer/bridge.py` passes the UART bytes through and turns the firmware's own odometry
-(`odl`/`odr`) into a pose. The page draws Waveshare's rover model (URDF and STL meshes
-from [ugv_ws](https://github.com/waveshareteam/ugv_ws), Apache-2.0, fetched by
-`viewer/fetch-model.sh`) and the firmware's live feedback. The page can drive the rover too, as a
-second host would. The pose comes from odometry, not physics: wheel slip and the IMU's heading are step 2.
+`viewer/sim.py` is the world: skid-steer physics with wheel slip and collisions against the room
+and boxes, the IMU's pose and rates and the battery fed back to the firmware, and a 360° lidar
+raycast. It also sits on the UART wire between the Orin and the ESP32, passing the bytes through
+and letting the page drive as a second host. The page draws Waveshare's rover model (URDF and STL
+meshes from [ugv_ws](https://github.com/waveshareteam/ugv_ws), Apache-2.0, fetched by
+`viewer/fetch-model.sh`), the true path (orange) against the firmware's odometry (blue), the lidar
+scan and the two camera views.
+
+### Waveshare's Jetson image
+
+Waveshare's ready-made Orin image (`UGV_Rover_jetson_ros2.img`, L4T R36.3, Ubuntu 22.04) boots
+unmodified from an emulated USB drive (copy-on-write: the image file is never written).
+`scripts/waveshare-kernel.sh` extracts its kernel and the root partition's PARTUUID into
+`cache/waveshare-orin/` (needs `brew install e2fsprogs`). Their app (`~/ugv_jetson/app.py`, started
+from the `jetson` user's crontab) opens `/dev/ttyTHS1` and talks to the emulated ESP32.
+`ORIN_SCRIPT=scripts/waveshare-login.txt` logs in and shows the app's log.
+
+Not there yet: networking (the app's web page on port 5000), the cameras' video, the lidar on USB.
 
 `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.
@@ -56,4 +72,5 @@ Logs go to `out/`.
 
 - `firmware/`: fetches Waveshare's firmware at a pinned commit (GPL-3.0; not copied here) and builds it
   with PlatformIO (`platformio.ini`: Arduino-ESP32 3.x and the library versions).
-- `run-link.sh`, `scripts/`: start both emulators and the Orin-side scripts.
+- `run-link.sh`, `run-viewer.sh`, `scripts/`: start the emulators and the Orin-side scripts.
+- `viewer/`: the simulation (`sim.py`) and the 3D page.
