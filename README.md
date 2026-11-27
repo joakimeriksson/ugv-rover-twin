@@ -16,6 +16,19 @@ Step 2 puts both in a physics simulation: the board's `Drive` (esp32sim,
 `esp32/src/board/general_driver.rs`) carries the motor drive out and the wheel speeds in, and the
 IMU model takes a pose.
 
+## Hardware sources
+
+- Pins, I2C addresses, wheel size and encoder counts: the firmware's `ugv_config.h` (UGV Rover, mainType 2).
+- Waveshare's schematic (`ROS_Driver_for_Robots.pdf`, linked from the UGV Rover wiki) agrees with them:
+  - The INA219 sits at 0x42 across a 0.01 Ω shunt.
+  - The encoders are on IO34/35 and IO27/16.
+  - A second TB6612FNG shares the six control lines and drives the rear motors, which have no encoders.
+- Top speed: the product page's 1.3 m/s.
+- Waveshare publishes no motor data: no gear ratio, no-load rpm or current. The motor response is therefore a model:
+  - the motor stalls below the firmware's minimum PWM;
+  - it reaches full speed with a 50 ms time constant.
+  - Step 2 replaces this with physics.
+
 ## Run
 
 ```sh
