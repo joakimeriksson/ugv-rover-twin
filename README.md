@@ -63,9 +63,15 @@ unmodified from an emulated USB drive (copy-on-write: the image file is never wr
 from the `jetson` user's crontab) opens `/dev/ttyTHS1` and talks to the emulated ESP32.
 `ORIN_SCRIPT=scripts/waveshare-login.txt` logs in and shows the app's log.
 
-The emulated Orin has a USB Ethernet adapter (sbc-emu's `--net nat`), and port 5000 is forwarded:
-once the image has booted (about a minute), Waveshare's control page opens at
-http://127.0.0.1:5000/ and drives the simulated rover. Its battery readout shows 100 times the
+The emulated Orin has a USB Ethernet adapter (sbc-emu's `--net nat`), and the app's port 5000 is
+forwarded to the host's 5050 (`APP_PORT`). macOS's AirPlay Receiver holds port 5000. Once the
+image has booted (about a minute), Waveshare's control page opens at http://127.0.0.1:5050/ and
+drives the simulated rover.
+
+The page's video is the simulated pan-tilt camera. `sim.py` renders it (a column raycaster over
+the same room, from the URDF's camera mount) and serves it at `/camera.ppm`. sbc-emu's
+`--camera-source` feeds that to the emulated USB webcam. The image's `uvcvideo` driver makes it
+`/dev/video0`, and Waveshare's app reads it with OpenCV and streams it as MJPEG. Its battery readout shows 100 times the
 voltage: Waveshare's ROS firmware reports centivolts (`ugv_advance.h`: `loadVoltage_V * 100`) and
 their Jetson app shows the number as volts. Both are unmodified, so a real rover with this
 firmware and app would show the same.
@@ -79,8 +85,7 @@ Waveshare's ROS 2 workspace (`~/ugv_ws`) runs in a Docker container (an `nvidia/
 Ubuntu 22.04 image), not on the host system. Starting it under emulation has not been tried yet,
 so their ROS nodes (lidar, SLAM, navigation) have not run here.
 
-Not there yet: the cameras' video (the page's video stays empty), the ROS 2 container, the pan-tilt
-servos.
+Not there yet: the ROS 2 container, the pan-tilt servos.
 
 `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.

@@ -95,6 +95,67 @@ def ld19_packets(scan, t_ms):
         out += p
     return bytes(out)
 
+# The pan-tilt camera (URDF: pt_base_link .. pt_camera_link at pan = tilt = 0), what Waveshare's
+# app streams: a column raycaster over the same room, boxes and a checkered floor, rendered small
+# and served as a stream of PPM images (/camera.ppm) that ffmpeg (sbc-emu's --camera-source) reads.
+CAM_X, CAM_Z, CAM_HFOV = 0.039, 0.231, math.radians(120)
+WALL_H = 0.4                                          # as the page draws them
+CAM_W, CAM_H = 320, 240
+SEG_LOOK = [(0.40, (0x3b, 0x44, 0x50))] * 4 + [(b[4], tuple(int(b[5][i:i + 2], 16) for i in (1, 3, 5))) for b in BOXES for _ in range(4)]
+
+def render_camera(x, y, th, pan=0.0, tilt=0.0):
+    """One RGB frame (CAM_W x CAM_H) from the camera; pan, tilt in radians (left, up positive)."""
+    W, H = CAM_W, CAM_H
+    f = (W / 2) / math.tan(CAM_HFOV / 2)
+    ox, oy = x + CAM_X * math.cos(th), y + CAM_X * math.sin(th)
+    yaw, hz = th + pan, H / 2 + f * math.tan(tilt)
+    buf = bytearray(W * H * 3)
+    sky = bytes((0x14, 0x18, 0x1e))
+    top = max(0, min(H, int(hz) + 1))
+    # per floor row: the forward distance it shows
+    rowd = [CAM_Z * f / (r + 0.5 - hz) if r + 0.5 > hz else 0.0 for r in range(H)]
+    for c in range(W):
+        rel = math.atan2(W / 2 - c - 0.5, f)
+        a = yaw + rel
+        dx, dy, cr = math.cos(a), math.sin(a), math.cos(rel)
+        for r in range(top):
+            i = (r * W + c) * 3; buf[i:i + 3] = sky
+        for r in range(top, H):
+            g = rowd[r] / cr
+            px, py = ox + g * dx, oy + g * dy
+            v = 0x5a if (int(math.floor(px * 2)) + int(math.floor(py * 2))) & 1 else 0x46
+            fog = 1.0 / (1.0 + 0.12 * g)
+            v = int(v * fog + 0x14 * (1 - fog))
+            i = (r * W + c) * 3; buf[i] = v; buf[i + 1] = v; buf[i + 2] = v + 4 if v < 251 else v
+        hits = []
+        for k, ((ax, ay), (bx, by)) in enumerate(SEGS):
+            ex, ey = bx - ax, by - ay
+            den = dx * ey - dy * ex
+            if abs(den) < 1e-12: continue
+            t = ((ax - ox) * ey - (ay - oy) * ex) / den
+            u = ((ax - ox) * dy - (ay - oy) * dx) / den
+            if t > 0.02 and 0 <= u <= 1:
+                n = abs(ey * dx - ex * dy) / math.hypot(ex, ey)   # facing the ray: brighter
+                hits.append((t, k, n))
+        for t, k, n in sorted(hits, reverse=True):
+            h, (cr0, cg0, cb0) = SEG_LOOK[k]
+            d = t * cr
+            r0 = max(0, int(hz - f * (h - CAM_Z) / d)); r1 = min(H, int(hz + f * CAM_Z / d) + 1)
+            if r0 >= r1: continue
+            fog = 1.0 / (1.0 + 0.12 * t); lit = (0.55 + 0.45 * n) * fog
+            col = bytes((min(255, int(cr0 * lit + 0x14 * (1 - fog))), min(255, int(cg0 * lit + 0x18 * (1 - fog))), min(255, int(cb0 * lit + 0x1e * (1 - fog)))))
+            for r in range(r0, r1):
+                i = (r * W + c) * 3; buf[i:i + 3] = col
+    return bytes(buf)
+
+def camera_ppm(r):
+    with r.lock:
+        x, y, th = r.x, r.y, r.th
+        fb = r.fb or {}
+    try: pan, tilt = math.radians(float(fb.get("pan", 0))), math.radians(float(fb.get("tilt", 0)))
+    except (TypeError, ValueError): pan = tilt = 0.0
+    return b"P6\n%d %d\n255\n" % (CAM_W, CAM_H) + render_camera(x, y, th, pan, tilt)
+
 def lidar_loop(r, host, port):
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((host, port)); srv.listen(1)
@@ -295,6 +356,16 @@ def make_handler(r, root):
         def end_headers(self):
             self.send_header("Cache-Control", "no-store"); super().end_headers()
         def do_GET(self):
+            if self.path == "/camera.ppm":                  # the camera, ~10 frames/s until the reader goes
+                self.send_response(200)
+                self.send_header("Content-Type", "image/x-portable-pixmap"); self.end_headers()
+                try:
+                    while True:
+                        t0 = time.monotonic()
+                        self.wfile.write(camera_ppm(r)); self.wfile.flush()
+                        time.sleep(max(0.0, 0.1 - (time.monotonic() - t0)))
+                except OSError: pass
+                return
             if self.path != "/events": return super().do_GET()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream"); self.end_headers()
