@@ -1,0 +1,33 @@
+# roversim: the Waveshare UGV Rover, emulated
+
+The rover has two computers. This repository ties emulators of both together:
+
+| On the robot | Emulated by | Software |
+|---|---|---|
+| Jetson Orin Nano 4GB (vision, planning) | [sbc-emu](https://github.com/joakimeriksson/sbc-emu) `--board jetson-orin-nano-4gb` | Linux, CUDA, TensorRT (JetPack 6) |
+| ESP32 on Waveshare's General Driver for Robots (motors, encoders, IMU, battery, OLED) | [esp32sim](https://github.com/mikroverk/esp32sim) `--board waveshare-general-driver` | Waveshare's [ugv_base_ros](https://github.com/waveshareteam/ugv_base_ros), unmodified |
+
+As on the robot, the Orin's 40-pin header UART (`/dev/ttyTHS1`) is wired to the ESP32's UART0, and the Orin
+drives the base with Waveshare's JSON commands (`{"T":1,"L":0.3,"R":0.3}`). The ESP32 answers with
+its base feedback (`{"T":1001,...}`: wheel speeds and odometry from the encoders, IMU, battery).
+Here the wire is a TCP socket: esp32sim's `--uart-tcp` listens, sbc-emu's `--rover-uart` connects.
+
+Step 2 puts both in a physics simulation: the board's `Drive` (esp32sim,
+`esp32/src/board/general_driver.rs`) carries the motor drive out and the wheel speeds in, and the
+IMU model takes a pose.
+
+## Run
+
+```sh
+sh firmware/fetch.sh && (cd firmware/build-src && pio run)   # the ESP32 firmware (PlatformIO)
+sh run-link.sh                                                 # both emulators; the Orin drives and reads back
+```
+
+`run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
+Logs go to `out/`.
+
+## Layout
+
+- `firmware/`: fetches Waveshare's firmware at a pinned commit (GPL-3.0; not copied here) and builds it
+  with PlatformIO (`platformio.ini`: Arduino-ESP32 3.x and the library versions).
+- `run-link.sh`, `scripts/`: start both emulators and the Orin-side scripts.

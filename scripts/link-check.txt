@@ -1,0 +1,11 @@
+# sbc-emu script for the Orin: drive the rover through the ESP32 and read its feedback back.
+# /dev/ttyTHS1 is the 40-pin header UART the Waveshare driver uses; the ESP32 answers JSON lines.
+wait-serial TEGRA234_BOOT_OK
+serial exec 3<>/dev/ttyTHS1; stty raw -echo 115200 <&3; (cat <&3 | tr -d '\r' > /tmp/esp.log &); echo "LINK_" "READY"\r
+wait-serial LINK_ READY
+# 0.3 m/s on both wheels for 3 s, repeated faster than the firmware's 3 s heartbeat, then stop
+serial for i in 1 2 3 4 5 6; do printf '{"T":1,"L":0.3,"R":0.3}\n' >&3; sleep 0.5; done; printf '{"T":1,"L":0,"R":0}\n' >&3; sleep 1; echo "DRIVE_" "DONE"\r
+wait-serial DRIVE_ DONE
+serial grep -c '"T":1001' /tmp/esp.log; grep '"T":1001' /tmp/esp.log | sed -n '1p;$p'; grep '"T":1001' /tmp/esp.log | awk -F'"odl":' 'NF>1{split($2,a,","); if (a[1]+0 > 50) ok=1} END{print ok ? "RES" "ULT=OK" : "RES" "ULT=NO_MOTION"}'\r
+wait-serial RESULT=
+quit
