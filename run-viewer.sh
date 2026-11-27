@@ -6,12 +6,13 @@
 #   sh run-viewer.sh            ESP32 + bridge; drive from the page (WASD)
 #   ORIN=1 sh run-viewer.sh     ... and the emulated Orin connects and runs scripts/orin-drive.txt
 #   WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
-#                               ... the Orin boots Waveshare's own image instead (login jetson/jetson)
+#                               ... the Orin boots Waveshare's own image instead (login jetson/jetson);
+#                               its control page (app.py, port 5000) opens at http://127.0.0.1:5000/
 #
 # Inputs as run-link.sh (SBC_EMU, ESP32SIM, ESP32_ROM); HTTP (default 127.0.0.1:8000).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-cuda}
+SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-net}
 ESP32SIM=${ESP32SIM:-$here/../esp32sim-rover}
 ESP32_ROM=${ESP32_ROM:-$HOME/.espressif/tools/esp-rom-elfs/20241011/esp32_rev300_rom.elf}
 HTTP=${HTTP:-127.0.0.1:8000}
@@ -41,6 +42,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
         --bpmp on --uart-driver tegra --rover-uart 127.0.0.1:5500 \
         --usb-drive "$WAVESHARE_IMAGE" --kernel "$k/Image" \
+        --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5000}-:5000" \
         --append "earlycon=pl011,mmio32,0x031d0000 console=ttyAMA0,115200 root=PARTUUID=$(cat "$k/partuuid") rw rootwait rootfstype=ext4 net.ifnames=0" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then

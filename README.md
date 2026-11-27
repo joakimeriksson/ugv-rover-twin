@@ -63,7 +63,14 @@ unmodified from an emulated USB drive (copy-on-write: the image file is never wr
 from the `jetson` user's crontab) opens `/dev/ttyTHS1` and talks to the emulated ESP32.
 `ORIN_SCRIPT=scripts/waveshare-login.txt` logs in and shows the app's log.
 
-Not there yet: networking (the app's web page on port 5000), the cameras' video, the lidar on USB.
+The emulated Orin has a USB Ethernet adapter (sbc-emu's `--net nat`), and port 5000 is forwarded:
+once the image has booted (about a minute), Waveshare's control page opens at
+http://127.0.0.1:5000/ and drives the simulated rover. Its battery readout shows 100 times the
+voltage: Waveshare's ROS firmware reports centivolts (`ugv_advance.h`: `loadVoltage_V * 100`) and
+their Jetson app shows the number as volts. Both are unmodified, so a real rover with this
+firmware and app would show the same.
+
+Not there yet: the cameras' video (the page's video stays empty), the lidar on USB, the pan-tilt servos.
 
 `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.
