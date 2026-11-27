@@ -12,7 +12,7 @@
 # Inputs as run-link.sh (SBC_EMU, ESP32SIM, ESP32_ROM); HTTP (default 127.0.0.1:8000).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-net}
+SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-serial}
 ESP32SIM=${ESP32SIM:-$here/../esp32sim-rover}
 ESP32_ROM=${ESP32_ROM:-$HOME/.espressif/tools/esp-rom-elfs/20241011/esp32_rev300_rom.elf}
 HTTP=${HTTP:-127.0.0.1:8000}
@@ -26,7 +26,7 @@ test -s "$here/viewer/model/ugv_rover.urdf" || sh "$here/viewer/fetch-model.sh"
     --rom "$ESP32_ROM" --bootloader "$fw/bootloader.bin" --ptable "$fw/partitions.bin" --app "$fw/firmware.bin" \
     --uart-tcp 127.0.0.1:5501 --no-dump > "$out/esp32.log" 2>&1 &
 esp=$!
-python3 "$here/viewer/sim.py" --esp 127.0.0.1:5501 --orin 127.0.0.1:5500 --board 127.0.0.1:5600 --http "$HTTP" > "$out/sim.log" 2>&1 &
+python3 "$here/viewer/sim.py" --esp 127.0.0.1:5501 --orin 127.0.0.1:5500 --board 127.0.0.1:5600 --lidar 127.0.0.1:5700 --http "$HTTP" > "$out/sim.log" 2>&1 &
 sim=$!
 trap 'kill $esp $sim 2>/dev/null || true' EXIT INT TERM
 sleep 1
@@ -43,6 +43,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
         --bpmp on --uart-driver tegra --rover-uart 127.0.0.1:5500 \
         --usb-drive "$WAVESHARE_IMAGE" --kernel "$k/Image" \
         --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5000}-:5000" \
+        --usb-serial 127.0.0.1:5700 \
         --append "earlycon=pl011,mmio32,0x031d0000 console=ttyAMA0,115200 root=PARTUUID=$(cat "$k/partuuid") rw rootwait rootfstype=ext4 net.ifnames=0" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then

@@ -15,13 +15,15 @@ Physics (wall-clock, 200 Hz), the ground truth:
   uses TRACK alone, over-counts turns as the real one does.
 - Collisions: the body is a 0.16 m circle; walls and boxes stop it while its wheels keep turning.
 - IMU: the true heading, turn rate and acceleration; battery: 11.8 V less a rough motor load.
-- Lidar: a 360-ray 2D scan at 10 Hz from the lidar's mount, what a D500 would see (shown on the
-  page; not yet sent to the Orin).
+- Lidar: a 360-ray 2D scan at 10 Hz from the lidar's mount, what a D500 would see. The page shows
+  it, and --lidar serves it as the D500's own byte stream (LD19 protocol, 230400 baud on the real
+  rover's /dev/ttyACM0): sbc-emu's --usb-serial connects there, and Waveshare's ldlidar driver
+  reads it unmodified.
 
 UART bytes pass through unchanged. The page can send JSON commands, as a second host would.
 Standard library only.
 """
-import argparse, json, math, os, queue, socket, threading, time
+import argparse, json, math, os, queue, socket, struct, threading, time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 TRACK = 0.172                    # ugv_config.h: the firmware's odometry geometry
@@ -64,6 +66,53 @@ def ray(ox, oy, a):
         u = ((ax - ox) * dy - (ay - oy) * dx) / den
         if 0 < t < best and 0 <= u <= 1: best = t
     return best
+
+# The D500 (LDROBOT LD19 protocol): 47-byte packets of 12 points, angles in 0.01 degrees turning
+# clockwise, a CRC-8 (polynomial 0x4D) at the end. The URDF mounts the lidar turned +90 degrees
+# (base_lidar_link_joint) and the ROS driver flips its clockwise angles (laser_scan_dir: True), so
+# the device's angle a looks along the robot's 90 - a degrees.
+LD_CRC = []
+for _i in range(256):
+    _c = _i
+    for _ in range(8): _c = ((_c << 1) ^ 0x4D) & 0xFF if _c & 0x80 else (_c << 1) & 0xFF
+    LD_CRC.append(_c)
+
+def ld_crc(b):
+    c = 0
+    for x in b: c = LD_CRC[c ^ x]
+    return c
+
+def ld19_packets(scan, t_ms):
+    """One revolution (360 rays, robot frame, counter-clockwise from ahead) as 30 LD19 packets."""
+    out = bytearray()
+    for k in range(30):
+        p = bytearray(struct.pack("<BBHH", 0x54, 0x2C, 3600, k * 1200))
+        for j in range(12):
+            d = scan[(90 - (12 * k + j)) % RAYS]
+            p += struct.pack("<HB", int(d * 1000), 200) if d < LIDAR_RANGE else struct.pack("<HB", 0, 0)
+        p += struct.pack("<HH", (12 * k + 11) * 100, (t_ms + k * 100 // 30) % 30000)
+        p.append(ld_crc(p))
+        out += p
+    return bytes(out)
+
+def lidar_loop(r, host, port):
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((host, port)); srv.listen(1)
+    while True:
+        c, _ = srv.accept()
+        print("[sim] lidar reader connected", flush=True)
+        c.settimeout(1.0)
+        try:
+            last = None
+            while True:
+                time.sleep(0.02)
+                scan = r.scan
+                if scan is last or len(scan) != RAYS: continue
+                last = scan
+                c.sendall(ld19_packets(scan, int(time.monotonic() * 1000)))
+        except OSError: pass
+        c.close()
+        print("[sim] lidar reader disconnected", flush=True)
 
 class World:
     def __init__(self):
@@ -282,10 +331,11 @@ def main():
     ap.add_argument("--esp", default="127.0.0.1:5501", help="esp32sim --uart-tcp address")
     ap.add_argument("--orin", default="127.0.0.1:5500", help="where the Orin's --rover-uart connects")
     ap.add_argument("--board", default="127.0.0.1:5600", help="where esp32sim's board sim= link connects")
+    ap.add_argument("--lidar", default="127.0.0.1:5700", help="the D500's byte stream, for sbc-emu's --usb-serial")
     ap.add_argument("--http", default="127.0.0.1:8000")
     a = ap.parse_args()
     r = World()
-    for fn, addr in ((esp_loop, a.esp), (orin_loop, a.orin), (board_loop, a.board)):
+    for fn, addr in ((esp_loop, a.esp), (orin_loop, a.orin), (board_loop, a.board), (lidar_loop, a.lidar)):
         threading.Thread(target=fn, args=(r, *hostport(addr)), daemon=True).start()
     threading.Thread(target=physics_loop, args=(r,), daemon=True).start()
     h, p = hostport(a.http)
