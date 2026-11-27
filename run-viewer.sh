@@ -19,7 +19,7 @@ mkdir -p "$out"
 test -s "$fw/firmware.bin" || { echo "build the firmware first: sh firmware/fetch.sh && (cd firmware/build-src && pio run)"; exit 1; }
 test -s "$here/viewer/model/ugv_rover.urdf" || sh "$here/viewer/fetch-model.sh"
 
-"$ESP32SIM/target/release/esp32sim" --chip esp32 --board waveshare-general-driver,sim=127.0.0.1:5600 --boot rom \
+"$ESP32SIM/target/release/esp32sim" --chip esp32 --board waveshare-ros-driver,sim=127.0.0.1:5600 --boot rom \
     --rom "$ESP32_ROM" --bootloader "$fw/bootloader.bin" --ptable "$fw/partitions.bin" --app "$fw/firmware.bin" \
     --uart-tcp 127.0.0.1:5501 --no-dump > "$out/esp32.log" 2>&1 &
 esp=$!

@@ -5,7 +5,7 @@ The rover has two computers. This repository ties emulators of both together:
 | On the robot | Emulated by | Software |
 |---|---|---|
 | Jetson Orin Nano 4GB (vision, planning) | [sbc-emu](https://github.com/joakimeriksson/sbc-emu) `--board jetson-orin-nano-4gb` | Linux, CUDA, TensorRT (JetPack 6) |
-| ESP32 on Waveshare's General Driver for Robots (motors, encoders, IMU, battery, OLED) | [esp32sim](https://github.com/mikroverk/esp32sim) `--board waveshare-general-driver` | Waveshare's [ugv_base_ros](https://github.com/waveshareteam/ugv_base_ros), unmodified |
+| ESP32 on Waveshare's ROS Driver for Robots (motors, encoders, IMU, battery, OLED) | [esp32sim](https://github.com/mikroverk/esp32sim) `--board waveshare-ros-driver` | Waveshare's [ugv_base_ros](https://github.com/waveshareteam/ugv_base_ros), unmodified |
 
 As on the robot, the Orin's 40-pin header UART (`/dev/ttyTHS1`) is wired to the ESP32's UART0, and the Orin
 drives the base with Waveshare's JSON commands (`{"T":1,"L":0.3,"R":0.3}`). The ESP32 answers with

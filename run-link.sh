@@ -9,7 +9,7 @@
 #
 # SBC_EMU: an sbc-emu checkout (built: target/release/sbc-emu, with cache/jetson-r3644/Image and
 #          cache/jetson-orin-nano/initramfs.cpio.gz from its Orin fixtures)
-# ESP32SIM: an esp32sim checkout with the waveshare-general-driver board (built: target/release/esp32sim)
+# ESP32SIM: an esp32sim checkout with the waveshare-ros-driver board (built: target/release/esp32sim)
 # ESP32_ROM: esp32_rev300_rom.elf from Espressif's esp-rom-elfs
 # PORT: the TCP port the ESP32's UART0 listens on (default 5500)
 set -eu
@@ -26,7 +26,7 @@ mkdir -p "$out"
 test -s "$fw/firmware.bin" || { echo "build the firmware first: sh firmware/fetch.sh && (cd firmware/build-src && pio run)"; exit 1; }
 
 # The ESP32 first: its UART0 listens, the Orin connects.
-"$ESP32SIM/target/release/esp32sim" --chip esp32 --board waveshare-general-driver --boot rom \
+"$ESP32SIM/target/release/esp32sim" --chip esp32 --board waveshare-ros-driver --boot rom \
     --rom "$ESP32_ROM" --bootloader "$fw/bootloader.bin" --ptable "$fw/partitions.bin" --app "$fw/firmware.bin" \
     --uart-tcp "127.0.0.1:$PORT" --no-dump > "$out/esp32.log" 2>&1 &
 esp=$!

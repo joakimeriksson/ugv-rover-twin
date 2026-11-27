@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The rover's world: physics for the emulated ESP32, a tap on its UART wire, and the 3D page.
 
-    esp32sim --board waveshare-general-driver,sim=SIM  -> duties in; wheel speeds, IMU, battery out
+    esp32sim --board waveshare-ros-driver,sim=SIM  -> duties in; wheel speeds, IMU, battery out
     esp32sim --uart-tcp ESP  <->  this  <->  the Orin (sbc-emu --rover-uart ORIN), optional
                                    |
                                    +-> http://HTTP/ : the 3D view (SSE /events, POST /cmd)
