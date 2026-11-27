@@ -1,6 +1,7 @@
 #!/bin/sh
-# The rover in 3D: the ESP32 (esp32sim, Waveshare's firmware) on its UART wire, the bridge
-# (viewer/bridge.py) in the middle, and the browser page showing the firmware's odometry live.
+# The rover in a simulated world: the ESP32 (esp32sim, Waveshare's firmware) with its motors,
+# IMU and battery linked to the physics in viewer/sim.py, which also sits on the UART wire and
+# serves the 3D page.
 #
 #   sh run-viewer.sh            ESP32 + bridge; drive from the page (WASD)
 #   ORIN=1 sh run-viewer.sh     ... and the emulated Orin connects and runs scripts/orin-drive.txt
@@ -18,13 +19,13 @@ mkdir -p "$out"
 test -s "$fw/firmware.bin" || { echo "build the firmware first: sh firmware/fetch.sh && (cd firmware/build-src && pio run)"; exit 1; }
 test -s "$here/viewer/model/ugv_rover.urdf" || sh "$here/viewer/fetch-model.sh"
 
-"$ESP32SIM/target/release/esp32sim" --chip esp32 --board waveshare-general-driver --boot rom \
+"$ESP32SIM/target/release/esp32sim" --chip esp32 --board waveshare-general-driver,sim=127.0.0.1:5600 --boot rom \
     --rom "$ESP32_ROM" --bootloader "$fw/bootloader.bin" --ptable "$fw/partitions.bin" --app "$fw/firmware.bin" \
     --uart-tcp 127.0.0.1:5501 --no-dump > "$out/esp32.log" 2>&1 &
 esp=$!
-python3 "$here/viewer/bridge.py" --esp 127.0.0.1:5501 --orin 127.0.0.1:5500 --http "$HTTP" > "$out/bridge.log" 2>&1 &
-bridge=$!
-trap 'kill $esp $bridge 2>/dev/null || true' EXIT INT TERM
+python3 "$here/viewer/sim.py" --esp 127.0.0.1:5501 --orin 127.0.0.1:5500 --board 127.0.0.1:5600 --http "$HTTP" > "$out/sim.log" 2>&1 &
+sim=$!
+trap 'kill $esp $sim 2>/dev/null || true' EXIT INT TERM
 sleep 1
 echo "open http://$HTTP/  (logs in $out/)"
 [ "${NO_OPEN:-0}" = 1 ] || { command -v open >/dev/null && open "http://$HTTP/"; } || true

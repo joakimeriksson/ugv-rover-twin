@@ -30,14 +30,16 @@
 </head>
 <body>
 <div class="hud">
-  <h1>UGV ROVER · emulated ESP32 + Orin</h1>
+  <h1>UGV ROVER · emulated ESP32 + Orin, simulated world</h1>
   <div class="row"><span>ESP32 feedback</span><span><i class="dot" id="link"></i><span id="rate">–</span></span></div>
+  <div class="row"><span>physics link</span><span><i class="dot" id="board"></i><span id="boardTxt">no</span></span></div>
   <div class="row"><span>Orin on the wire</span><span><i class="dot" id="orin"></i><span id="orinTxt">no</span></span></div>
   <div class="row"><span>wheel speed L / R</span><span id="spd">–</span></div>
   <div class="row"><span>odometry L / R</span><span id="od">–</span></div>
-  <div class="row"><span>pose x, y, θ</span><span id="pose">–</span></div>
+  <div class="row"><span>true pose x, y, θ</span><span id="pose">–</span></div>
+  <div class="row"><span>odometry pose (blue)</span><span id="opose">–</span></div>
   <div class="row"><span>battery</span><span id="bat">–</span></div>
-  <div class="row"><span>IMU accel z</span><span id="az">–</span></div>
+  <div class="row"><span>IMU (raw)</span><span id="az">–</span></div>
   <div class="row"><span>last command</span><span id="cmd">–</span></div>
 </div>
 <div class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows drive · <kbd>Space</kbd> stop · <kbd>F</kbd> follow camera · <kbd>R</kbd> reset pose</div>
@@ -70,10 +72,21 @@ scene.add(sun, sun.target);
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x1a1f26, roughness: 0.95 }));
 floor.receiveShadow = true; scene.add(floor);
 const grid = new THREE.GridHelper(40, 80, 0x5a6878, 0x3a4450); grid.rotation.x = Math.PI / 2; grid.position.z = 0.002; scene.add(grid);
-for (const [x, y, c] of [[2, 1, 0xf2a541], [2, -1.2, 0x4ea1d3], [-1.5, 1.5, 0x59c27b], [3.5, 0, 0xc75dd6]]) {
-  const b = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
-  b.position.set(x, y, 0.15); b.castShadow = b.receiveShadow = true; scene.add(b);
+// the world comes from the simulation: walls of the room and the boxes, which are solid there
+function buildWorld(w) {
+  const [x0, y0, x1, y1] = w.room, H = 0.4, T = 0.05;
+  const wall = new THREE.MeshStandardMaterial({ color: 0x3b4450, roughness: 0.9, transparent: true, opacity: 0.85 });
+  for (const [cx, cy, sx, sy] of [[(x0 + x1) / 2, y0 - T / 2, x1 - x0 + 2 * T, T], [(x0 + x1) / 2, y1 + T / 2, x1 - x0 + 2 * T, T],
+                                  [x0 - T / 2, (y0 + y1) / 2, T, y1 - y0], [x1 + T / 2, (y0 + y1) / 2, T, y1 - y0]]) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, H), wall); m.position.set(cx, cy, H / 2); m.receiveShadow = m.castShadow = true; scene.add(m);
+  }
+  for (const [cx, cy, hx, hy, h, c] of w.boxes) {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(2 * hx, 2 * hy, h), new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
+    b.position.set(cx, cy, h / 2); b.castShadow = b.receiveShadow = true; scene.add(b);
+  }
+  lidarX = w.lidar_x;
 }
+let lidarX = 0.04;
 
 // --- the rover, from Waveshare's URDF ---
 const rover = new THREE.Group(); scene.add(rover);
@@ -141,23 +154,51 @@ function addTrail(x, y) {
   trailGeo.attributes.position.needsUpdate = true; trailGeo.setDrawRange(0, trailPts.length);
 }
 
-// --- live state from the bridge ---
+// the lidar's scan (what a D500 would see, 360 rays) and where the firmware's odometry thinks the rover is
+const scanGeo = new THREE.BufferGeometry(); scanGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(360 * 3), 3));
+const scanPts = new THREE.Points(scanGeo, new THREE.PointsMaterial({ color: 0xff4d4d, size: 0.035 })); scanPts.frustumCulled = false; scene.add(scanPts);
+const odoPts = [], odoGeo = new THREE.BufferGeometry(); odoGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(TRAIL * 3), 3));
+const odoTrail = new THREE.Line(odoGeo, new THREE.LineBasicMaterial({ color: 0x4ea1d3 })); odoTrail.frustumCulled = false; scene.add(odoTrail);
+const ghost = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 0.3, 0x4ea1d3, 0.1, 0.07); scene.add(ghost);
+function addOdo(x, y) {
+  const last = odoPts[odoPts.length - 1];
+  if (last && Math.hypot(last[0] - x, last[1] - y) < 0.01) return;
+  odoPts.push([x, y]); if (odoPts.length > TRAIL) odoPts.shift();
+  const a = odoGeo.attributes.position.array;
+  odoPts.forEach(([px, py], i) => { a[i * 3] = px; a[i * 3 + 1] = py; a[i * 3 + 2] = 0.006; });
+  odoGeo.attributes.position.needsUpdate = true; odoGeo.setDrawRange(0, odoPts.length);
+}
+function showScan(scan, x, y, th) {
+  const a = scanGeo.attributes.position.array, ox = x + lidarX * Math.cos(th), oy = y + lidarX * Math.sin(th);
+  scan.forEach((d, i) => { const t = th + 2 * Math.PI * i / scan.length; a[i * 3] = ox + d * Math.cos(t); a[i * 3 + 1] = oy + d * Math.sin(t); a[i * 3 + 2] = 0.12; });
+  scanGeo.attributes.position.needsUpdate = true; scanGeo.setDrawRange(0, scan.length);
+}
+
+// --- live state from the simulation ---
 const target = { x: 0, y: 0, th: 0, odl: 0, odr: 0 }, shown = { ...target };
-let lastFb = 0, fbTimes = [];
+let lastFb = 0, fbTimes = [], lastF = null;
 const $ = id => document.getElementById(id);
 const logEl = $("log"), logLines = [];
 const es = new EventSource("events");
 es.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.log) { logLines.push(m.log); if (logLines.length > 14) logLines.shift(); logEl.textContent = logLines.join("\n"); return; }
-  Object.assign(target, { x: m.x, y: m.y, th: m.th, odl: m.odl, odr: m.odr });
-  const now = performance.now(); lastFb = now; fbTimes.push(now); while (fbTimes.length && now - fbTimes[0] > 2000) fbTimes.shift();
-  const f = m.fb;
-  $("spd").textContent = `${(+f.L).toFixed(2)} / ${(+f.R).toFixed(2)} m/s`;
-  $("od").textContent = `${m.odl.toFixed(2)} / ${m.odr.toFixed(2)} m`;
-  $("pose").textContent = `${m.x.toFixed(2)}, ${m.y.toFixed(2)}, ${(Math.atan2(Math.sin(m.th), Math.cos(m.th)) * 180 / Math.PI).toFixed(0)}°`;
-  $("bat").textContent = f.v !== undefined ? `${(f.v / 100).toFixed(2)} V` : "–";
-  $("az").textContent = f.az !== undefined ? `${f.az}` : "–";
+  if (m.world) { buildWorld(m.world); return; }
+  const f = m.fb || {};
+  const odl = f.odl !== undefined ? f.odl / 100 : 0, odr = f.odr !== undefined ? f.odr / 100 : 0;
+  Object.assign(target, { x: m.x, y: m.y, th: m.th, odl, odr });
+  if (f.T === 1001 && f !== lastF) { const now = performance.now(); lastFb = now; fbTimes.push(now); while (fbTimes.length && now - fbTimes[0] > 2000) fbTimes.shift(); }
+  lastF = f;
+  if (m.scan) showScan(m.scan, m.x, m.y, m.th);
+  addOdo(m.ox, m.oy); ghost.position.set(m.ox, m.oy, 0.3); ghost.setDirection(new THREE.Vector3(Math.cos(m.oth), Math.sin(m.oth), 0));
+  const deg = t => (Math.atan2(Math.sin(t), Math.cos(t)) * 180 / Math.PI).toFixed(0);
+  $("spd").textContent = f.L !== undefined ? `${(+f.L).toFixed(2)} / ${(+f.R).toFixed(2)} m/s` : "–";
+  $("od").textContent = `${odl.toFixed(2)} / ${odr.toFixed(2)} m`;
+  $("pose").textContent = `${m.x.toFixed(2)}, ${m.y.toFixed(2)}, ${deg(m.th)}°`;
+  $("opose").textContent = `${m.ox.toFixed(2)}, ${m.oy.toFixed(2)}, ${deg(m.oth)}°`;
+  $("bat").textContent = f.v !== undefined ? `${(f.v / 100).toFixed(2)} V, ${m.amps.toFixed(2)} A` : "–";
+  $("az").textContent = f.gz !== undefined ? `gz ${f.gz} · ax ${f.ax} · ay ${f.ay}` : "–";
+  $("board").classList.toggle("on", m.board); $("boardTxt").textContent = m.board ? (m.bumped ? "BUMPED" : "physics") : "no";
   $("cmd").textContent = m.cmd.src === "-" ? "–" : `${m.cmd.src}: ${m.cmd.line.slice(0, 32)}`;
   $("orin").classList.toggle("on", m.orin); $("orinTxt").textContent = m.orin ? "connected" : "no";
 };
@@ -177,7 +218,7 @@ let follow = true;
 addEventListener("keydown", e => {
   if (e.code === "Space") { keys.clear(); send({ T: 1, L: 0, R: 0 }); }
   else if (e.code === "KeyF") follow = !follow;
-  else if (e.code === "KeyR") { fetch("reset", { method: "POST" }); trailPts.length = 0; trailGeo.setDrawRange(0, 0); }
+  else if (e.code === "KeyR") { fetch("reset", { method: "POST" }); trailPts.length = 0; trailGeo.setDrawRange(0, 0); odoPts.length = 0; odoGeo.setDrawRange(0, 0); }
   else keys.add(e.code);
   if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
 });

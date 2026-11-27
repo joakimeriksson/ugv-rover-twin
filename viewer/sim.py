@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""The rover's world: physics for the emulated ESP32, a tap on its UART wire, and the 3D page.
+
+    esp32sim --board waveshare-general-driver,sim=SIM  -> duties in; wheel speeds, IMU, battery out
+    esp32sim --uart-tcp ESP  <->  this  <->  the Orin (sbc-emu --rover-uart ORIN), optional
+                                   |
+                                   +-> http://HTTP/ : the 3D view (SSE /events, POST /cmd)
+
+Physics (wall-clock, 200 Hz), the ground truth:
+- Motors: the board's own model (dead band 23/255, 1.3 m/s at full duty, 50 ms lag) per side;
+  the wheels' surface speed goes back to the board, whose encoders report it.
+- Skid steering: the body moves at the mean wheel speed and turns at (vR - vL) / (TRACK * SLIP).
+  A six-wheel skid-steer rover turns slower than its wheel speeds say (the wheels scrub
+  sideways); SLIP = 1.6 is an assumption, not a measurement. So the firmware's odometry, which
+  uses TRACK alone, over-counts turns as the real one does.
+- Collisions: the body is a 0.16 m circle; walls and boxes stop it while its wheels keep turning.
+- IMU: the true heading, turn rate and acceleration; battery: 11.8 V less a rough motor load.
+- Lidar: a 360-ray 2D scan at 10 Hz from the lidar's mount, what a D500 would see (shown on the
+  page; not yet sent to the Orin).
+
+UART bytes pass through unchanged. The page can send JSON commands, as a second host would.
+Standard library only.
+"""
+import argparse, json, math, os, queue, socket, threading, time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+TRACK = 0.172                    # ugv_config.h: the firmware's odometry geometry
+SLIP = 1.6                       # skid-steer turn scrub (assumption)
+DEAD, FULL, TAU = 23 / 255, 1.3, 0.05
+RADIUS = 0.16                    # body footprint for collisions
+LIDAR_X, LIDAR_RANGE, RAYS = 0.04, 12.0, 360
+HZ = 200
+
+# The world: a 8 m x 6 m room with a few boxes (cx, cy, half-x, half-y, height, colour).
+ROOM = (-2.0, -3.0, 6.0, 3.0)    # x0, y0, x1, y1
+BOXES = [(2.0, 1.0, 0.15, 0.15, 0.3, "#f2a541"), (2.0, -1.2, 0.15, 0.15, 0.3, "#4ea1d3"),
+         (-1.0, 1.8, 0.15, 0.15, 0.3, "#59c27b"), (3.6, 0.0, 0.15, 0.15, 0.3, "#c75dd6"),
+         (4.5, -2.0, 0.6, 0.3, 0.45, "#8c96a3"), (0.5, 2.4, 1.2, 0.1, 0.6, "#8c96a3")]
+
+def segments():
+    x0, y0, x1, y1 = ROOM
+    segs = [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+    for cx, cy, hx, hy, *_ in BOXES:
+        c = [(cx - hx, cy - hy), (cx + hx, cy - hy), (cx + hx, cy + hy), (cx - hx, cy + hy)]
+        segs += [(c[i], c[(i + 1) % 4]) for i in range(4)]
+    return segs
+SEGS = segments()
+
+def collides(x, y):
+    x0, y0, x1, y1 = ROOM
+    if x - RADIUS < x0 or x + RADIUS > x1 or y - RADIUS < y0 or y + RADIUS > y1: return True
+    for cx, cy, hx, hy, *_ in BOXES:
+        dx, dy = max(abs(x - cx) - hx, 0.0), max(abs(y - cy) - hy, 0.0)
+        if dx * dx + dy * dy < RADIUS * RADIUS: return True
+    return False
+
+def ray(ox, oy, a):
+    dx, dy, best = math.cos(a), math.sin(a), LIDAR_RANGE
+    for (ax, ay), (bx, by) in SEGS:
+        ex, ey = bx - ax, by - ay
+        den = dx * ey - dy * ex
+        if abs(den) < 1e-12: continue
+        t = ((ax - ox) * ey - (ay - oy) * ex) / den
+        u = ((ax - ox) * dy - (ay - oy) * dx) / den
+        if 0 < t < best and 0 <= u <= 1: best = t
+    return best
+
+class World:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.esp = None; self.orin_q = None; self.orin = False; self.board = False
+        self.clients = []
+        self.last_cmd = {"src": "-", "line": ""}
+        self.reset()
+
+    def reset(self):
+        self.x = self.y = self.th = 0.0          # truth
+        self.vx = self.vy = 0.0; self.ax = self.ay = 0.0; self.w = 0.0
+        self.wheel = [0.0, 0.0]; self.duty = [0.0, 0.0]; self.bumped = False
+        self.ox = self.oy = self.oth = 0.0       # the firmware's odometry, integrated
+        self.last_od = None; self.fb = {}
+        self.scan = []; self.amps = 0.25
+
+    def publish(self, msg):
+        data = json.dumps(msg, separators=(",", ":"))
+        with self.lock:
+            for q in list(self.clients):
+                try: q.put_nowait(data)
+                except queue.Full: pass
+
+    def send_esp(self, line, src):
+        with self.lock: esp = self.esp
+        if esp is None: return False
+        try: esp.sendall(line)
+        except OSError: return False
+        self.last_cmd = {"src": src, "line": line.decode(errors="replace").strip()[:120]}
+        return True
+
+    # --- physics ---
+    def step(self, dt):
+        k = 1 - math.exp(-dt / TAU)
+        for i in range(2):
+            d = self.duty[i]
+            target = 0.0 if abs(d) <= DEAD else math.copysign((abs(d) - DEAD) / (1 - DEAD) * FULL, d)
+            self.wheel[i] += (target - self.wheel[i]) * k
+            if abs(self.wheel[i]) < 1e-4 and target == 0: self.wheel[i] = 0.0
+        v = (self.wheel[0] + self.wheel[1]) / 2
+        w = (self.wheel[1] - self.wheel[0]) / (TRACK * SLIP)
+        th = self.th + w * dt
+        nx, ny = self.x + v * math.cos(th) * dt, self.y + v * math.sin(th) * dt
+        self.bumped = collides(nx, ny)
+        if self.bumped: nx, ny = self.x, self.y       # blocked: the wheels spin, the body stays
+        vx, vy = (nx - self.x) / dt, (ny - self.y) / dt
+        a = 1 - math.exp(-dt / 0.02)                    # smooth the finite difference a little
+        self.ax += ((vx - self.vx) / dt - self.ax) * a; self.ay += ((vy - self.vy) / dt - self.ay) * a
+        self.x, self.y, self.th, self.vx, self.vy, self.w = nx, ny, th, vx, vy, w
+        # four motors, two per side: a rough load curve, more when pushing against something
+        load = sum(abs(d) for d in self.duty) * (1.6 if self.bumped else 1.0)
+        self.amps = 0.25 + 0.9 * load
+
+    def board_line(self):
+        h = self.th / 2
+        return json.dumps({"speed": [round(self.wheel[0], 5), round(self.wheel[1], 5)],
+                           "q": [math.cos(h), 0, 0, math.sin(h)], "w": [0, 0, self.w],
+                           "a": [self.ax, self.ay, 0], "bat": [round(11.8 - 0.08 * self.amps, 3), round(self.amps, 3)]},
+                          separators=(",", ":")) + "\n"
+
+    def odometry(self, fb):
+        try: odl, odr = float(fb["odl"]) / 100.0, float(fb["odr"]) / 100.0
+        except (KeyError, TypeError, ValueError): return
+        if self.last_od is not None:
+            dl, dr = odl - self.last_od[0], odr - self.last_od[1]
+            if abs(dl) < 1.0 and abs(dr) < 1.0:
+                d, dth = (dl + dr) / 2, (dr - dl) / TRACK
+                self.ox += d * math.cos(self.oth + dth / 2); self.oy += d * math.sin(self.oth + dth / 2); self.oth += dth
+        self.last_od = (odl, odr); self.fb = fb
+
+def physics_loop(r):
+    period, t, n = 1 / HZ, time.monotonic(), 0
+    while True:
+        t += period
+        time.sleep(max(0.0, t - time.monotonic()))
+        with r.lock: r.step(period)
+        n += 1
+        if n % (HZ // 10) == 0:                         # 10 Hz: lidar scan
+            ox, oy = r.x + LIDAR_X * math.cos(r.th), r.y + LIDAR_X * math.sin(r.th)
+            r.scan = [round(ray(ox, oy, r.th + 2 * math.pi * i / RAYS), 3) for i in range(RAYS)]
+        if n % (HZ // 25) == 0:                         # 25 Hz: the page
+            r.publish({"x": r.x, "y": r.y, "th": r.th, "ox": r.ox, "oy": r.oy, "oth": r.oth,
+                       "wheel": r.wheel, "duty": r.duty, "bumped": r.bumped, "amps": r.amps,
+                       "fb": r.fb, "cmd": r.last_cmd, "orin": r.orin, "board": r.board,
+                       "scan": r.scan if n % (HZ // 10) == 0 else None})
+
+def board_loop(r, host, port):
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((host, port)); srv.listen(1)
+    print(f"[sim] waiting for the board on {host}:{port}", flush=True)
+    while True:
+        c, _ = srv.accept(); c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        print("[sim] board connected", flush=True)
+        r.board = True
+        stop = threading.Event()
+        def tx():
+            while not stop.is_set():
+                try: c.sendall(r.board_line().encode())
+                except OSError: return
+                time.sleep(0.005)
+        threading.Thread(target=tx, daemon=True).start()
+        buf = b""
+        while True:
+            try: data = c.recv(4096)
+            except OSError: data = b""
+            if not data: break
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                try: m = json.loads(line)
+                except ValueError: continue
+                d = m.get("duty") if isinstance(m, dict) else None
+                if isinstance(d, list) and len(d) == 2 and all(isinstance(v, (int, float)) for v in d):
+                    r.duty = [max(-1.0, min(1.0, float(v))) for v in d]
+        stop.set(); c.close(); r.board = False; r.duty = [0.0, 0.0]
+        print("[sim] board disconnected", flush=True)
+
+def esp_loop(r, host, port):
+    while True:
+        try: s = socket.create_connection((host, port))
+        except OSError: time.sleep(0.5); continue
+        print(f"[sim] ESP32 UART0 at {host}:{port}", flush=True)
+        with r.lock: r.esp = s
+        buf = b""
+        while True:
+            try: data = s.recv(4096)
+            except OSError: data = b""
+            if not data: break
+            with r.lock: oq = r.orin_q
+            if oq is not None:
+                try: oq.put_nowait(data)          # a host that stops reading loses bytes, as on a wire
+                except queue.Full: pass
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                text = line.decode(errors="replace").strip()
+                if text.startswith("{"):
+                    try: msg = json.loads(text)
+                    except ValueError: msg = None
+                    if isinstance(msg, dict) and msg.get("T") == 1001: r.odometry(msg); continue
+                if text: r.publish({"log": text[:200]})
+            if len(buf) > 65536: buf = b""
+        with r.lock: r.esp = None
+        print("[sim] ESP32 link closed; reconnecting", flush=True)
+        time.sleep(0.5)
+
+def orin_loop(r, host, port):
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((host, port)); srv.listen(1)
+    print(f"[sim] waiting for the Orin on {host}:{port}", flush=True)
+    while True:
+        c, _ = srv.accept()
+        print("[sim] Orin connected", flush=True)
+        q = queue.Queue(maxsize=64)
+        def writer():
+            while True:
+                data = q.get()
+                if data is None: return
+                try: c.sendall(data)
+                except OSError: return
+        threading.Thread(target=writer, daemon=True).start()
+        with r.lock: r.orin, r.orin_q = True, q
+        while True:
+            try: data = c.recv(4096)
+            except OSError: data = b""
+            if not data: break
+            r.send_esp(data, "orin")
+        with r.lock: r.orin, r.orin_q = False, None
+        try: q.put_nowait(None)
+        except queue.Full: pass
+        c.close()
+        print("[sim] Orin disconnected", flush=True)
+
+def make_handler(r, root):
+    world = json.dumps({"world": {"room": ROOM, "boxes": BOXES, "lidar_x": LIDAR_X}})
+    class H(SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k): super().__init__(*a, directory=root, **k)
+        def log_message(self, *a): pass
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store"); super().end_headers()
+        def do_GET(self):
+            if self.path != "/events": return super().do_GET()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            q = queue.Queue(maxsize=256)
+            with r.lock: r.clients.append(q)
+            try:
+                self.wfile.write(f"data: {world}\n\n".encode()); self.wfile.flush()
+                while True:
+                    try: data = q.get(timeout=5)
+                    except queue.Empty: data = None
+                    self.wfile.write(b": ping\n\n" if data is None else f"data: {data}\n\n".encode())
+                    self.wfile.flush()
+            except OSError: pass
+            finally:
+                with r.lock: r.clients.remove(q)
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if self.path == "/reset":
+                with r.lock: r.reset()
+                self.send_response(204); self.end_headers(); return
+            if self.path != "/cmd" or not 0 < n <= 512: self.send_error(400); return
+            try: msg = json.loads(self.rfile.read(n))
+            except ValueError: self.send_error(400); return
+            if not isinstance(msg, dict) or "T" not in msg: self.send_error(400); return
+            ok = r.send_esp((json.dumps(msg, separators=(",", ":")) + "\n").encode(), "page")
+            self.send_response(204 if ok else 503); self.end_headers()
+    return H
+
+def hostport(s):
+    h, p = s.rsplit(":", 1); return h, int(p)
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--esp", default="127.0.0.1:5501", help="esp32sim --uart-tcp address")
+    ap.add_argument("--orin", default="127.0.0.1:5500", help="where the Orin's --rover-uart connects")
+    ap.add_argument("--board", default="127.0.0.1:5600", help="where esp32sim's board sim= link connects")
+    ap.add_argument("--http", default="127.0.0.1:8000")
+    a = ap.parse_args()
+    r = World()
+    for fn, addr in ((esp_loop, a.esp), (orin_loop, a.orin), (board_loop, a.board)):
+        threading.Thread(target=fn, args=(r, *hostport(addr)), daemon=True).start()
+    threading.Thread(target=physics_loop, args=(r,), daemon=True).start()
+    h, p = hostport(a.http)
+    srv = ThreadingHTTPServer((h, p), make_handler(r, os.path.dirname(os.path.abspath(__file__))))
+    srv.daemon_threads = True
+    print(f"[sim] open http://{h}:{p}/", flush=True)
+    srv.serve_forever()
+
+if __name__ == "__main__":
+    main()
