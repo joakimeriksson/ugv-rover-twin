@@ -124,19 +124,19 @@ const wheels = [];                                     // { motion, axis, side }
 const joints = {};                                     // name -> { motion, axis }
 let pt = [0, 0];                                       // gimbal pan, tilt (degrees, firmware convention = joint angles)
 let led = [0, 0];                                      // LED lights IO4 (by the depth camera), IO5 (by the USB camera), 0..1
-// The lights, warm yellow as on Waveshare's product photos. IO4: the two headlights fill the triangular
-// ends of the front bar, outside the OAK-D (Waveshare's photo of the six-wheel Rover with the depth camera).
-// In base_link's mesh those are the pockets recessed into the front corners: back faces at x 0.065, a
-// triangle (y ±0.061..±0.080, z 0.004..0.038) whose inscribed circle (centre y ±0.0698, z 0.0192, r 7.1 mm)
-// is the lens.
+// The lights, warm yellow as on Waveshare's product photos. IO4: the two headlights, measured from
+// Waveshare's orthographic front render of the Rover with the OAK-D (scale from the OAK-D Lite's 91 mm,
+// confirmed by the 80 mm wheels): 15 mm lamps at y ±0.056, 3 mm clear of the camera's ends, 6 mm below
+// its centre (the URDF's 3d_camera_link is at z 0.022), roughly flush with its front (x 0.082), framed by
+// the bent rail. (The simplified base_link mesh's corner pockets, at ±0.070, are not where they are.)
 // IO5: the lamp 2.2 cm above the pan-tilt camera's lens, along the camera's own up (`at` is in the
 // camera's pointing frame for it, in base_link's frame for the headlights).
 const LAMP = 0xffd98a;
-const lamps = [["base_link", 0, [0.067, 0.0698, 0.0192]], ["base_link", 0, [0.067, -0.0698, 0.0192]],
+const lamps = [["base_link", 0, [0.080, 0.056, 0.016]], ["base_link", 0, [0.080, -0.056, 0.016]],
                ["pt_camera_link", 1, [0.006, 0, 0.022]]].map(([link, ch, at]) => {
   const spot = new THREE.SpotLight(LAMP, 0, 8, ch === 0 ? 0.5 : 0.55, 0.5, 1.6); spot.castShadow = false;
   // the lens: a small disc of warm glass that glows when lit
-  const lensGeo = new THREE.CylinderGeometry(ch === 0 ? 0.007 : 0.009, ch === 0 ? 0.007 : 0.009, 0.004, 24); lensGeo.rotateZ(Math.PI / 2);   // a disc facing +x
+  const lensGeo = new THREE.CylinderGeometry(ch === 0 ? 0.0075 : 0.009, ch === 0 ? 0.0075 : 0.009, 0.004, 24); lensGeo.rotateZ(Math.PI / 2);   // a disc facing +x
   const lens = new THREE.Mesh(lensGeo, new THREE.MeshStandardMaterial({ color: 0x8a7448, emissive: LAMP, emissiveIntensity: 0, roughness: 0.15, metalness: 0.1 }));
   scene.add(spot, spot.target, lens);
   // a visible beam: a translucent cone along the light, as bright as the LED
