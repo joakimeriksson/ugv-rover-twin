@@ -160,3 +160,26 @@ Logs go to `out/`.
   with PlatformIO (`platformio.ini`: Arduino-ESP32 3.x and the library versions).
 - `run-link.sh`, `run-viewer.sh`, `scripts/`: start the emulators and the Orin-side scripts.
 - `viewer/`: the simulation (`sim.py`) and the 3D page.
+
+## Same software as the robot: where it stands
+
+Unmodified on both computers: Waveshare's factory ESP32 firmware, and their Jetson image (kernel,
+initrd and command line as their extlinux.conf gives them, app, ROS 2 container).
+
+| Hardware the software uses | Emulated | Difference from the robot |
+|---|---|---|
+| ESP32 motors, encoders, IMU (DMP), battery, OLED | yes | motor/vehicle physics are assumptions |
+| Pan-tilt (two ST3215 bus servos) | yes | load, stall and protections not modelled |
+| Jetson ↔ ESP32 UART (`/dev/ttyTHS1`) | yes | |
+| Lidar (LD19 protocol on `/dev/ttyACM0`) | yes | the rover's own body does not occlude it; range noise is assumed |
+| USB webcam (`/dev/video0`, YUYV + MJPEG, 3 sizes) | yes | a rendered world |
+| USB sound card (ALSA card 3) | yes | `snd_usb_audio.index=3` stands in for the Orin's HDA/APE cards and the webcam's mic |
+| Wi-Fi `wlan0` (AccessPopup hotspot, joining) | yes | a Broadcom BCM4350 (brcmfmac) in place of the RTL8822CE |
+| Ethernet | yes | a USB CDC-ECM adapter in place of the onboard port |
+| Thermal zones, cpufreq, INA3221, fan (nvfancontrol, nvpower) | yes | simple thermal/power model |
+| GPU (CUDA basics; the ROS container's NVIDIA runtime) | partly | pre-silicon chip ID: no GPU devfreq, so `jtop.service` and `nvpmodel.service` fail; Waveshare's app gets no CPU temperature/RAM/load from jtop |
+| USB device mode (`l4tbr0`, dnsmasq) | no | dnsmasq fails |
+| Boot flash / UEFI (`nvbootctrl`) | no | nv-l4t-bootloader-config fails |
+| OAK-D depth camera | no | needs Intel's Myriad X and its XLink protocol |
+| Console | ttyAMA0 | the Tegra combined UART (ttyTCU0) is not modelled |
+| Speed | multi-threaded | slower than a real Orin under heavy load |
