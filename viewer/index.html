@@ -40,6 +40,7 @@
   <div class="row"><span>odometry pose (blue)</span><span id="opose">–</span></div>
   <div class="row"><span>battery</span><span id="bat">–</span></div>
   <div class="row"><span>IMU (raw)</span><span id="az">–</span></div>
+  <div class="row"><span>lights IO4 / IO5</span><span id="led">–</span></div>
   <div class="row"><span>last command</span><span id="cmd">–</span></div>
 </div>
 <div class="keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows drive · <kbd>Space</kbd> stop · <kbd>F</kbd> follow camera · <kbd>R</kbd> reset pose</div>
@@ -93,6 +94,14 @@ const rover = new THREE.Group(); scene.add(rover);
 const wheels = [];                                     // { motion, axis, side }
 const joints = {};                                     // name -> { motion, axis }
 let pt = [0, 0];                                       // gimbal pan, tilt (degrees, firmware convention = joint angles)
+let led = [0, 0];                                      // LED lights IO4 (by the depth camera), IO5 (by the USB camera), 0..1
+// the two lights: a spot each, placed at its camera mount every frame, and a small glowing lens
+const lamps = ["3d_camera_link", "pt_camera_link"].map(link => {
+  const spot = new THREE.SpotLight(0xfff4e0, 0, 8, 0.55, 0.5, 1.6); spot.castShadow = false;
+  const lens = new THREE.Mesh(new THREE.SphereGeometry(0.008, 12, 8), new THREE.MeshBasicMaterial({ color: 0x333333 }));
+  scene.add(spot, spot.target, lens);
+  return { link, spot, lens };
+});
 const roverLinks = {};
 const vec = s => (s || "0 0 0").trim().split(/\s+/).map(Number);
 const place = (obj, origin) => {
@@ -188,6 +197,7 @@ es.onmessage = e => {
   if (m.log) { logLines.push(m.log); if (logLines.length > 14) logLines.shift(); logEl.textContent = logLines.join("\n"); return; }
   if (m.world) { buildWorld(m.world); return; }
   if (Array.isArray(m.pt) && m.pt.length === 2) pt = m.pt;
+  if (Array.isArray(m.led) && m.led.length === 2) { led = m.led; $("led").textContent = `${Math.round(led[0] * 100)} % / ${Math.round(led[1] * 100)} %`; }
   const f = m.fb || {};
   const odl = f.odl !== undefined ? f.odl / 100 : 0, odr = f.odr !== undefined ? f.odr / 100 : 0;
   Object.assign(target, { x: m.x, y: m.y, th: m.th, odl, odr });
@@ -246,6 +256,15 @@ renderer.setAnimationLoop(() => {
   const pj = joints["pt_base_link_to_pt_link1"], tj = joints["pt_link1_to_pt_link2"];
   if (pj) pj.motion.quaternion.setFromAxisAngle(pj.axis, pt[0] * Math.PI / 180);
   if (tj) tj.motion.quaternion.setFromAxisAngle(tj.axis, pt[1] * Math.PI / 180);
+  lamps.forEach((l, i) => {
+    const lk = roverLinks[l.link]; if (!lk) return;
+    lk.getWorldPosition(l.spot.position); l.lens.position.copy(l.spot.position);
+    const q = rover.quaternion.clone();
+    if (i === 1) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -pt[0] * Math.PI / 180))
+                  .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pt[1] * Math.PI / 180));
+    l.spot.target.position.copy(l.spot.position).add(new THREE.Vector3(1, 0, 0).applyQuaternion(q));
+    l.spot.intensity = led[i] * 6; l.lens.material.color.setScalar(0.2 + 0.8 * led[i]);
+  });
   addTrail(shown.x, shown.y);
   if (follow) { const d = rover.position.clone().sub(prev); camera.position.add(d); controls.target.set(shown.x, shown.y, 0.08); }
   sun.position.set(shown.x + 2, shown.y - 3, 5); sun.target.position.set(shown.x, shown.y, 0);
