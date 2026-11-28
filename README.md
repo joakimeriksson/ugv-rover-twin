@@ -169,16 +169,17 @@ initrd and command line as their extlinux.conf gives them, app, ROS 2 container)
 | Hardware the software uses | Emulated | Difference from the robot |
 |---|---|---|
 | ESP32 motors, encoders, IMU (DMP), battery, OLED | yes | motor/vehicle physics are assumptions |
-| Pan-tilt (two ST3215 bus servos) | yes | load, stall and protections not modelled |
+| Pan-tilt (two ST3215 bus servos; `PT=1`: module enabled as an owner configures it) | yes | load, stall and protections not modelled |
+| LED lights (IO4, IO5) | yes | the beam's spread and fall-off are assumed |
 | Jetson ↔ ESP32 UART (`/dev/ttyTHS1`) | yes | |
 | Lidar (LD19 protocol on `/dev/ttyACM0`) | yes | the pan-tilt mast behind it is a 5 cm post (its sector, device angles 245–295°, falls inside the 225–315° Waveshare's driver masks); range noise is assumed |
 | USB webcam (`/dev/video0`, YUYV + MJPEG, 3 sizes) | yes | a rendered world |
 | USB sound card (ALSA card 3) | yes | `snd_usb_audio.index=3` stands in for the Orin's HDA/APE cards and the webcam's mic |
 | Wi-Fi `wlan0` (AccessPopup hotspot, joining) | yes | a Broadcom BCM4350 (brcmfmac) in place of the RTL8822CE |
-| Ethernet | yes | a USB CDC-ECM adapter in place of the onboard port |
-| Thermal zones, cpufreq, INA3221, fan (nvfancontrol, nvpower) | yes | simple thermal/power model |
-| GPU (CUDA basics; the ROS container's NVIDIA runtime) | partly | pre-silicon chip ID: no GPU devfreq, so `jtop.service` and `nvpmodel.service` fail; Waveshare's app gets no CPU temperature/RAM/load from jtop |
-| USB device mode (`l4tbr0`, dnsmasq) | no | dnsmasq fails |
+| Onboard Ethernet (RTL8111 on PCIe C8, `r8168`) | yes | MAC is locally administered; link always 1 Gbps |
+| Thermal zones, cpufreq, INA3221, fan (nvfancontrol, nvpower, nvpmodel) | yes | simple thermal/power model |
+| GPU on nvgpu's silicon path (ACR, PMU, devfreq; CUDA; the ROS container's NVIDIA runtime) | yes | firmware protocols modelled, NVIDIA's firmware not run; no real power gating. jtop runs, so Waveshare's app shows CPU/RAM/temperature |
+| USB-C device mode (`l4tbr0` 192.168.55.1, gadget) | yes | an emulated PC on the cable: the board's ssh at 127.0.0.1:2222, serial console at 127.0.0.1:5800; dnsmasq still fails on the image's own config (port 53 held by systemd-resolved), as it would on the robot with that config |
 | Boot chain (`nvbootctrl`) | partly | nv-l4t-bootloader-config passes (PMC scratch registers); slot queries need UEFI runtime services, which direct boot lacks |
 | OAK-D depth camera | no | needs Intel's Myriad X and its XLink protocol |
 | Console ttyTCU0 (their extlinux line, unchanged) | yes | it shares one host console with the SBSA UART |
