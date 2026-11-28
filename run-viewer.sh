@@ -8,6 +8,8 @@
 #   WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
 #                               ... the Orin boots Waveshare's own image instead (login jetson/jetson);
 #                               its control page (app.py, port 5000) opens at http://127.0.0.1:5050/
+#   GPU=1 ...                   ... with the GA10B GPU model: NVIDIA's nvmap/nvgpu load, and the
+#                               ROS 2 container (NVIDIA container runtime) starts
 #
 # Inputs as run-link.sh (SBC_EMU, ESP32SIM, ESP32_ROM); HTTP (default 127.0.0.1:8000).
 set -eu
@@ -40,7 +42,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     k=$here/cache/waveshare-orin
     test -s "$k/Image" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
-        --bpmp on --uart-driver tegra --rover-uart 127.0.0.1:5500 \
+        --bpmp on $([ "${GPU:-0}" = 1 ] && echo --gpu on) --uart-driver tegra --rover-uart 127.0.0.1:5500 \
         --usb-drive "$WAVESHARE_IMAGE" --kernel "$k/Image" \
         --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5050}-:5000" \
         --usb-serial 127.0.0.1:5700 --camera-source "http://$HTTP/camera.ppm" \
