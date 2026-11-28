@@ -71,6 +71,7 @@ const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 1
 camera.layers.enable(1);                               // the main view also draws the helpers (layer 1)
 camera.position.set(-1.2, -1.2, 0.9);
 const controls = new OrbitControls(camera, renderer.domElement);
+window.roverView = { camera, controls };                // for scripted views (tests, screenshots)
 controls.target.set(0, 0, 0.08); controls.enableDamping = true;
 addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
@@ -123,16 +124,18 @@ const wheels = [];                                     // { motion, axis, side }
 const joints = {};                                     // name -> { motion, axis }
 let pt = [0, 0];                                       // gimbal pan, tilt (degrees, firmware convention = joint angles)
 let led = [0, 0];                                      // LED lights IO4 (by the depth camera), IO5 (by the USB camera), 0..1
-// The lights, warm yellow as on Waveshare's product photos: IO4 is the two headlights in the front
-// corners of the deck plate, either side of the OAK-D (3d_camera_link at x 0.065, z 0.022 on the
-// chassis; the corners' y is an estimate from the photo); IO5 is the lamp just above the pan-tilt
-// camera's lens. A spot each, placed every frame, with a glowing lens and a visible beam.
+// The lights, warm yellow as on Waveshare's product photos. IO4: the two headlights on the deck
+// plate's front face (x 0.082 in base_link's mesh, the OAK-D's face is flush with it), at the OAK-D's
+// height (its link at z 0.022) and near the plate's corners (y ±0.092 of ±0.115; from the photo).
+// IO5: the lamp 2.2 cm above the pan-tilt camera's lens, along the camera's own up (`at` is in the
+// camera's pointing frame for it, in base_link's frame for the headlights).
 const LAMP = 0xffd98a;
-const lamps = [["base_link", 0, [0.075, 0.09, 0.02]], ["base_link", 0, [0.075, -0.09, 0.02]],
-               ["pt_camera_link", 1, [0, 0, 0.025]]].map(([link, ch, at]) => {
+const lamps = [["base_link", 0, [0.086, 0.092, 0.022]], ["base_link", 0, [0.086, -0.092, 0.022]],
+               ["pt_camera_link", 1, [0.006, 0, 0.022]]].map(([link, ch, at]) => {
   const spot = new THREE.SpotLight(LAMP, 0, 8, ch === 0 ? 0.5 : 0.55, 0.5, 1.6); spot.castShadow = false;
   // the lens: a small disc of warm glass that glows when lit
-  const lens = new THREE.Mesh(new THREE.SphereGeometry(0.009, 16, 10), new THREE.MeshStandardMaterial({ color: 0x8a7448, emissive: LAMP, emissiveIntensity: 0, roughness: 0.15, metalness: 0.1 }));
+  const lensGeo = new THREE.CylinderGeometry(0.009, 0.009, 0.004, 24); lensGeo.rotateZ(Math.PI / 2);   // a disc facing +x
+  const lens = new THREE.Mesh(lensGeo, new THREE.MeshStandardMaterial({ color: 0x8a7448, emissive: LAMP, emissiveIntensity: 0, roughness: 0.15, metalness: 0.1 }));
   scene.add(spot, spot.target, lens);
   // a visible beam: a translucent cone along the light, as bright as the LED
   const beam = new THREE.Mesh(ch === 0 ? new THREE.ConeGeometry(0.1, 0.45, 20, 1, true) : new THREE.ConeGeometry(0.16, 0.6, 24, 1, true),
@@ -322,10 +325,12 @@ renderer.setAnimationLoop(() => {
   if (tj) tj.motion.quaternion.setFromAxisAngle(tj.axis, pt[1] * Math.PI / 180);
   lamps.forEach(l => {
     const lk = roverLinks[l.link]; if (!lk) return;
-    l.spot.position.copy(lk.localToWorld(l.at.clone())); l.lens.position.copy(l.spot.position);
     const q = rover.quaternion.clone(), i = l.ch;
     if (i === 1) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -pt[0] * Math.PI / 180))
                   .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pt[1] * Math.PI / 180));
+    if (i === 1) { lk.getWorldPosition(l.spot.position); l.spot.position.add(l.at.clone().applyQuaternion(q)); }
+    else l.spot.position.copy(lk.localToWorld(l.at.clone()));
+    l.lens.position.copy(l.spot.position); l.lens.quaternion.copy(q);
     l.spot.target.position.copy(l.spot.position).add(new THREE.Vector3(1, 0, 0).applyQuaternion(q));
     l.spot.intensity = led[i] * 6; l.lens.material.emissiveIntensity = 1.2 * led[i];
     l.beam.position.copy(l.spot.position); l.beam.quaternion.copy(q); l.beam.material.opacity = 0.22 * led[i];
