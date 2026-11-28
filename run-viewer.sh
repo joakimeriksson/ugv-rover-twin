@@ -10,6 +10,9 @@
 #                               its control page (app.py, port 5000) opens at http://127.0.0.1:5050/
 #   GPU=1 ...                   ... with the GA10B GPU model: NVIDIA's nvmap/nvgpu load, and the
 #                               ROS 2 container (NVIDIA container runtime) starts
+#   WIFI=SSID:PASS ...          the emulated access point the Orin's Wi-Fi can join (default
+#                               rover-lab:rover-lab-pass); the image knows none, so it starts
+#                               its own AccessPopup hotspot, as a robot from the box does
 #   ROS=1 ...                   ... (implies GPU=1) Waveshare's ROS 2 stack instead of their app:
 #                               scripts/waveshare-ros.txt; their ROS web UI opens at http://127.0.0.1:5100/
 #
@@ -63,7 +66,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
         --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5050}-:5000" \
         $([ "${ROS:-0}" = 1 ] && echo --hostfwd tcp:127.0.0.1:5100-:5100 --hostfwd tcp:127.0.0.1:5001-:5001) \
         --usb-serial 127.0.0.1:5700 --camera-source "http://$HTTP/camera.ppm" \
-        --usb-audio --audio-out "$out/rover-audio.wav" \
+        --usb-audio --audio-out "$out/rover-audio.wav" --wifi "${WIFI:-rover-lab:rover-lab-pass}" \
         --initrd "$k/initrd" --append "earlycon=pl011,mmio32,0x031d0000 $(sed 's/console=ttyTCU0/console=ttyAMA0/' "$k/append") snd_usb_audio.index=3" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then
