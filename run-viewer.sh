@@ -53,7 +53,17 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     # Waveshare's own Jetson Orin image (UGV_Rover_jetson_ros2.img, from their UGV Rover Jetson
     # Orin ROS2 wiki), unmodified: its kernel (extracted by scripts/waveshare-kernel.sh), its disk as a
     # copy-on-write USB drive. Their app (ugv_jetson/app.py) starts from cron and opens /dev/ttyTHS1.
-    if [ "${ROS:-0}" = 1 ]; then GPU=1; ORIN_SCRIPT=${ORIN_SCRIPT:-$here/scripts/waveshare-ros.txt}; fi
+    # PT=1 (default): the rover has the pan-tilt module (config.yaml module_type 2); PT=0: without
+    if [ "${ROS:-0}" = 1 ]; then
+        GPU=1
+        if [ -z "${ORIN_SCRIPT:-}" ]; then
+            ORIN_SCRIPT=$out/waveshare-ros.txt
+            # with the pan-tilt: tell the ESP32 the module, as their app would, once ROS has the port
+            sed "s|F 1;  # PT|F 1; $([ "${PT:-1}" = 1 ] && echo "printf '{\"T\":900,\"main\":2,\"module\":2}' > /dev/ttyTHS1; echo > /dev/ttyTHS1;")|" "$here/scripts/waveshare-ros.txt" > "$ORIN_SCRIPT"
+        fi
+    elif [ "${PT:-1}" = 1 ]; then
+        ORIN_SCRIPT=${ORIN_SCRIPT:-$here/scripts/waveshare-pt.txt}
+    fi
     k=$here/cache/waveshare-orin
     # their bootloader's choice (extlinux.conf): kernel, initrd and command line, unchanged (the
     # console is the Tegra combined UART, ttyTCU0, as on the robot). The USB

@@ -1,0 +1,13 @@
+# Waveshare's app on a rover with the pan-tilt module: what such a rover's owner sets in
+# ~/ugv_jetson/config.yaml (module_type: 2; the image ships 0, no module). The disk is
+# copy-on-write, so the image file is not changed. The app is restarted as its crontab starts it,
+# and at start it sends {"T":900,"main":2,"module":2} to the ESP32, which then drives the gimbal.
+wait-serial login:
+serial jetson\r
+wait-serial Password:
+serial jetson\r
+wait-serial $ 
+serial sed -i 's/^\(\s*module_type:\s*\)0/\12/' ~/ugv_jetson/config.yaml; grep -n "module_type" ~/ugv_jetson/config.yaml; until pgrep -f ugv_jetson/app.py >/dev/null; do sleep 2; done; pkill -f ugv_jetson/app.py; sleep 2; (setsid nohup ~/ugv_jetson/ugv-env/bin/python ~/ugv_jetson/app.py >> ~/ugv.log 2>&1 &); echo "PT_" "ON"\r
+wait-serial PT_ ON
+serial sleep 999999\r
+wait-serial NEVER_

@@ -40,6 +40,7 @@
   <div class="row"><span>odometry pose (blue)</span><span id="opose">–</span></div>
   <div class="row"><span>battery</span><span id="bat">–</span></div>
   <div class="row"><span>IMU (raw)</span><span id="az">–</span></div>
+  <div class="row"><span>pan-tilt pan / tilt</span><span id="pt">–</span></div>
   <div class="row"><span>lights IO4 / IO5</span><span id="led">–</span></div>
   <div class="row"><span>last command</span><span id="cmd">–</span></div>
 </div>
@@ -100,8 +101,22 @@ const lamps = ["3d_camera_link", "pt_camera_link"].map(link => {
   const spot = new THREE.SpotLight(0xfff4e0, 0, 8, 0.55, 0.5, 1.6); spot.castShadow = false;
   const lens = new THREE.Mesh(new THREE.SphereGeometry(0.008, 12, 8), new THREE.MeshBasicMaterial({ color: 0x333333 }));
   scene.add(spot, spot.target, lens);
-  return { link, spot, lens };
+  // a visible beam: a translucent cone along the light, as bright as the LED
+  const beam = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.6, 24, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xfff1c2, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+  beam.geometry.translate(0, -0.3, 0); beam.geometry.rotateZ(Math.PI / 2);   // apex at the lamp, opening along +x
+  scene.add(beam);
+  return { link, spot, lens, beam };
 });
+// where the pan-tilt camera looks: its field of view as a wire pyramid (120 degrees wide, 4:3), 0.35 m long
+const fovGeo = (() => {
+  const L = 0.35, hw = L * Math.tan(60 * Math.PI / 180), hh = hw * 3 / 4, c = [[L, hw, hh], [L, -hw, hh], [L, -hw, -hh], [L, hw, -hh]];
+  const pts = []; for (const k of c) pts.push(0, 0, 0, ...k);
+  for (let i = 0; i < 4; i++) pts.push(...c[i], ...c[(i + 1) % 4]);
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)); return g;
+})();
+const camFov = new THREE.LineSegments(fovGeo, new THREE.LineBasicMaterial({ color: 0x59c2ff, transparent: true, opacity: 0.9 }));
+scene.add(camFov);
 const roverLinks = {};
 const vec = s => (s || "0 0 0").trim().split(/\s+/).map(Number);
 const place = (obj, origin) => {
@@ -196,7 +211,7 @@ es.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.log) { logLines.push(m.log); if (logLines.length > 14) logLines.shift(); logEl.textContent = logLines.join("\n"); return; }
   if (m.world) { buildWorld(m.world); return; }
-  if (Array.isArray(m.pt) && m.pt.length === 2) pt = m.pt;
+  if (Array.isArray(m.pt) && m.pt.length === 2) { pt = m.pt; $("pt").textContent = `${pt[0].toFixed(1)}° / ${pt[1].toFixed(1)}°`; }
   if (Array.isArray(m.led) && m.led.length === 2) { led = m.led; $("led").textContent = `${Math.round(led[0] * 100)} % / ${Math.round(led[1] * 100)} %`; }
   const f = m.fb || {};
   const odl = f.odl !== undefined ? f.odl / 100 : 0, odr = f.odr !== undefined ? f.odr / 100 : 0;
@@ -264,6 +279,8 @@ renderer.setAnimationLoop(() => {
                   .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pt[1] * Math.PI / 180));
     l.spot.target.position.copy(l.spot.position).add(new THREE.Vector3(1, 0, 0).applyQuaternion(q));
     l.spot.intensity = led[i] * 6; l.lens.material.color.setScalar(0.2 + 0.8 * led[i]);
+    l.beam.position.copy(l.spot.position); l.beam.quaternion.copy(q); l.beam.material.opacity = 0.22 * led[i];
+    if (i === 1) { camFov.position.copy(l.spot.position); camFov.quaternion.copy(q); }
   });
   addTrail(shown.x, shown.y);
   if (follow) { const d = rover.position.clone().sub(prev); camera.position.add(d); controls.target.set(shown.x, shown.y, 0.08); }
