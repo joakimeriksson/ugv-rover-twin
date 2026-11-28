@@ -55,8 +55,8 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     # copy-on-write USB drive. Their app (ugv_jetson/app.py) starts from cron and opens /dev/ttyTHS1.
     if [ "${ROS:-0}" = 1 ]; then GPU=1; ORIN_SCRIPT=${ORIN_SCRIPT:-$here/scripts/waveshare-ros.txt}; fi
     k=$here/cache/waveshare-orin
-    # their bootloader's choice (extlinux.conf): kernel, initrd and command line; only the console
-    # moves from the Tegra combined UART (ttyTCU0, not modelled) to the SBSA UART (ttyAMA0). The USB
+    # their bootloader's choice (extlinux.conf): kernel, initrd and command line, unchanged (the
+    # console is the Tegra combined UART, ttyTCU0, as on the robot). The USB
     # sound card is ALSA card 3 on the robot (after the Orin's HDA and APE cards and the webcam's mic,
     # which are not modelled), so snd_usb_audio.index=3 puts it there
     test -s "$k/append" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
@@ -67,7 +67,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
         $([ "${ROS:-0}" = 1 ] && echo --hostfwd tcp:127.0.0.1:5100-:5100 --hostfwd tcp:127.0.0.1:5001-:5001) \
         --usb-serial 127.0.0.1:5700 --camera-source "http://$HTTP/camera.ppm" \
         --usb-audio --audio-out "$out/rover-audio.wav" --wifi "${WIFI:-rover-lab:rover-lab-pass}" \
-        --initrd "$k/initrd" --append "earlycon=pl011,mmio32,0x031d0000 $(sed 's/console=ttyTCU0/console=ttyAMA0/' "$k/append") snd_usb_audio.index=3" \
+        --initrd "$k/initrd" --append "$(cat "$k/append") snd_usb_audio.index=3" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
