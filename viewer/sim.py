@@ -41,6 +41,21 @@ YAW_I = MASS * (0.20 ** 2 + 0.17 ** 2) / 12      # kg m^2, a 0.20 m x 0.17 m box
 SCRUB = 0.10                                     # N m to make the tyres slide sideways
 RADIUS = 0.16                    # body footprint for collisions
 LIDAR_X, LIDAR_RANGE, RAYS = 0.04, 12.0, 360
+# The rover's own pan-tilt mast stands in the lidar's plane behind it (URDF: pt_base_link at
+# x = -0.019, the lidar at x = +0.040), so the lidar sees it close behind; Waveshare's driver masks
+# that sector (ld19.launch.py angle_crop 225..315). Modelled as a post of radius MAST_R (assumption).
+MAST_DX, MAST_R = -0.019 - 0.040, 0.025
+
+def mast_hit(a_rel):
+    """Distance along a lidar ray at angle a_rel (robot frame) to the mast, or None."""
+    dx, dy = math.cos(a_rel), math.sin(a_rel)
+    b = MAST_DX * dx                       # ray origin at 0, circle centre at (MAST_DX, 0)
+    c = MAST_DX * MAST_DX - MAST_R * MAST_R
+    disc = b * b - c
+    if disc < 0: return None
+    t = b - math.sqrt(disc)
+    return t if t > 0 else None
+MAST_RAYS = {i: d for i in range(RAYS) if (d := mast_hit(2 * math.pi * i / RAYS)) is not None}
 HZ = 200
 
 # The world: a 8 m x 6 m room with a few boxes (cx, cy, half-x, half-y, height, colour).
@@ -288,7 +303,7 @@ def physics_loop(r):
         n += 1
         if n % (HZ // 10) == 0:                         # 10 Hz: lidar scan
             ox, oy = r.x + LIDAR_X * math.cos(r.th), r.y + LIDAR_X * math.sin(r.th)
-            r.scan = [round(ray(ox, oy, r.th + 2 * math.pi * i / RAYS), 3) for i in range(RAYS)]
+            r.scan = [round(MAST_RAYS[i] if i in MAST_RAYS else ray(ox, oy, r.th + 2 * math.pi * i / RAYS), 3) for i in range(RAYS)]
         if n % (HZ // 25) == 0:                         # 25 Hz: the page
             r.publish({"x": r.x, "y": r.y, "th": r.th, "ox": r.ox, "oy": r.oy, "oth": r.oth,
                        "wheel": r.wheel, "duty": r.duty, "bumped": r.bumped, "amps": r.amps,

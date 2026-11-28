@@ -171,7 +171,7 @@ initrd and command line as their extlinux.conf gives them, app, ROS 2 container)
 | ESP32 motors, encoders, IMU (DMP), battery, OLED | yes | motor/vehicle physics are assumptions |
 | Pan-tilt (two ST3215 bus servos) | yes | load, stall and protections not modelled |
 | Jetson ↔ ESP32 UART (`/dev/ttyTHS1`) | yes | |
-| Lidar (LD19 protocol on `/dev/ttyACM0`) | yes | the rover's own body does not occlude it; range noise is assumed |
+| Lidar (LD19 protocol on `/dev/ttyACM0`) | yes | the pan-tilt mast behind it is a 5 cm post (its sector, device angles 245–295°, falls inside the 225–315° Waveshare's driver masks); range noise is assumed |
 | USB webcam (`/dev/video0`, YUYV + MJPEG, 3 sizes) | yes | a rendered world |
 | USB sound card (ALSA card 3) | yes | `snd_usb_audio.index=3` stands in for the Orin's HDA/APE cards and the webcam's mic |
 | Wi-Fi `wlan0` (AccessPopup hotspot, joining) | yes | a Broadcom BCM4350 (brcmfmac) in place of the RTL8822CE |
@@ -179,7 +179,7 @@ initrd and command line as their extlinux.conf gives them, app, ROS 2 container)
 | Thermal zones, cpufreq, INA3221, fan (nvfancontrol, nvpower) | yes | simple thermal/power model |
 | GPU (CUDA basics; the ROS container's NVIDIA runtime) | partly | pre-silicon chip ID: no GPU devfreq, so `jtop.service` and `nvpmodel.service` fail; Waveshare's app gets no CPU temperature/RAM/load from jtop |
 | USB device mode (`l4tbr0`, dnsmasq) | no | dnsmasq fails |
-| Boot flash / UEFI (`nvbootctrl`) | no | nv-l4t-bootloader-config fails |
+| Boot chain (`nvbootctrl`) | partly | nv-l4t-bootloader-config passes (PMC scratch registers); slot queries need UEFI runtime services, which direct boot lacks |
 | OAK-D depth camera | no | needs Intel's Myriad X and its XLink protocol |
-| Console | ttyAMA0 | the Tegra combined UART (ttyTCU0) is not modelled |
+| Console ttyTCU0 (their extlinux line, unchanged) | yes | it shares one host console with the SBSA UART |
 | Speed | multi-threaded | slower than a real Orin under heavy load |
