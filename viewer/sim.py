@@ -166,8 +166,13 @@ def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0, headlights=0.0):
             v = 0x5a if (int(math.floor(px * 2)) + int(math.floor(py * 2))) & 1 else 0x46
             fog = 1.0 / (1.0 + 0.12 * g)
             v = int(v * fog + 0x14 * (1 - fog))
-            if light or headlights: v = min(255, int(v * beam(rel, vrel[r], g, a)))
-            i = (r * W + c) * 3; buf[i] = v; buf[i + 1] = v; buf[i + 2] = v + 4 if v < 251 else v
+            i = (r * W + c) * 3
+            if light or headlights:
+                # the lamps are warm yellow: their added light is stronger in red than in blue
+                k = beam(rel, vrel[r], g, a) - 1.0
+                buf[i] = min(255, int(v * (1 + k))); buf[i + 1] = min(255, int(v * (1 + 0.88 * k))); buf[i + 2] = min(255, int((v + 4) * (1 + 0.55 * k)))
+            else:
+                buf[i] = v; buf[i + 1] = v; buf[i + 2] = v + 4 if v < 251 else v
         hits = []
         for k, ((ax, ay), (bx, by)) in enumerate(SEGS):
             ex, ey = bx - ax, by - ay
@@ -183,8 +188,9 @@ def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0, headlights=0.0):
             d = t * cr
             r0 = max(0, int(hz - f * (h - CAM_Z) / d)); r1 = min(H, int(hz + f * CAM_Z / d) + 1)
             if r0 >= r1: continue
-            fog = 1.0 / (1.0 + 0.12 * t); lit = (0.55 + 0.45 * n) * fog * (beam(rel, 0.0, t, a) if light or headlights else 1.0)
-            col = bytes((min(255, int(cr0 * lit + 0x14 * (1 - fog))), min(255, int(cg0 * lit + 0x18 * (1 - fog))), min(255, int(cb0 * lit + 0x1e * (1 - fog)))))
+            fog = 1.0 / (1.0 + 0.12 * t); lit = (0.55 + 0.45 * n) * fog
+            k = beam(rel, 0.0, t, a) - 1.0 if light or headlights else 0.0      # warm lamp light, as on the floor
+            col = bytes((min(255, int(cr0 * lit * (1 + k) + 0x14 * (1 - fog))), min(255, int(cg0 * lit * (1 + 0.88 * k) + 0x18 * (1 - fog))), min(255, int(cb0 * lit * (1 + 0.55 * k) + 0x1e * (1 - fog)))))
             for r in range(r0, r1):
                 i = (r * W + c) * 3; buf[i:i + 3] = col
     return bytes(buf)

@@ -123,17 +123,20 @@ const wheels = [];                                     // { motion, axis, side }
 const joints = {};                                     // name -> { motion, axis }
 let pt = [0, 0];                                       // gimbal pan, tilt (degrees, firmware convention = joint angles)
 let led = [0, 0];                                      // LED lights IO4 (by the depth camera), IO5 (by the USB camera), 0..1
-// The lights: IO4 is the chassis's two headlights in its front corners, like a car's (positions on the
-// front face of Waveshare's base_link mesh, an estimate); IO5 is the light by the pan-tilt camera.
-// A spot each, placed every frame, with a small glowing lens and a visible beam.
-const lamps = [["base_link", 0, [0.118, 0.045, -0.012]], ["base_link", 0, [0.118, -0.045, -0.012]],
-               ["pt_camera_link", 1, [0, 0, 0]]].map(([link, ch, at]) => {
-  const spot = new THREE.SpotLight(0xfff4e0, 0, 8, ch === 0 ? 0.5 : 0.55, 0.5, 1.6); spot.castShadow = false;
-  const lens = new THREE.Mesh(new THREE.SphereGeometry(0.008, 12, 8), new THREE.MeshBasicMaterial({ color: 0x333333 }));
+// The lights, warm yellow as on Waveshare's product photos: IO4 is the two headlights in the front
+// corners of the deck plate, either side of the OAK-D (3d_camera_link at x 0.065, z 0.022 on the
+// chassis; the corners' y is an estimate from the photo); IO5 is the lamp just above the pan-tilt
+// camera's lens. A spot each, placed every frame, with a glowing lens and a visible beam.
+const LAMP = 0xffd98a;
+const lamps = [["base_link", 0, [0.075, 0.09, 0.02]], ["base_link", 0, [0.075, -0.09, 0.02]],
+               ["pt_camera_link", 1, [0, 0, 0.025]]].map(([link, ch, at]) => {
+  const spot = new THREE.SpotLight(LAMP, 0, 8, ch === 0 ? 0.5 : 0.55, 0.5, 1.6); spot.castShadow = false;
+  // the lens: a small disc of warm glass that glows when lit
+  const lens = new THREE.Mesh(new THREE.SphereGeometry(0.009, 16, 10), new THREE.MeshStandardMaterial({ color: 0x8a7448, emissive: LAMP, emissiveIntensity: 0, roughness: 0.15, metalness: 0.1 }));
   scene.add(spot, spot.target, lens);
   // a visible beam: a translucent cone along the light, as bright as the LED
   const beam = new THREE.Mesh(ch === 0 ? new THREE.ConeGeometry(0.1, 0.45, 20, 1, true) : new THREE.ConeGeometry(0.16, 0.6, 24, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0xfff1c2, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    new THREE.MeshBasicMaterial({ color: 0xffe2a3, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
   beam.geometry.translate(0, ch === 0 ? -0.225 : -0.3, 0); beam.geometry.rotateZ(Math.PI / 2);   // apex at the lamp, opening along +x
   scene.add(beam);
   return { link, ch, at: new THREE.Vector3(...at), spot, lens, beam };
@@ -149,7 +152,7 @@ const camFov = new THREE.LineSegments(fovGeo, new THREE.LineBasicMaterial({ colo
 scene.add(camFov);
 // helpers (the view pyramid, the beams) are drawn in the main view only, not in the camera windows
 const HELPERS = 1;
-camFov.layers.set(HELPERS); lamps.forEach(l => l.beam.layers.set(HELPERS));
+camFov.layers.set(HELPERS); lamps.forEach(l => { l.beam.layers.set(HELPERS); l.lens.layers.set(HELPERS); });
 const roverLinks = {};
 // The URDF colours every part the same grey; finishes by part, after Waveshare's product photos (an
 // approximation): dark anodised aluminium chassis, rubber tyres, matte black lidar, aluminium depth
@@ -324,7 +327,7 @@ renderer.setAnimationLoop(() => {
     if (i === 1) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -pt[0] * Math.PI / 180))
                   .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pt[1] * Math.PI / 180));
     l.spot.target.position.copy(l.spot.position).add(new THREE.Vector3(1, 0, 0).applyQuaternion(q));
-    l.spot.intensity = led[i] * 6; l.lens.material.color.setScalar(0.2 + 0.8 * led[i]);
+    l.spot.intensity = led[i] * 6; l.lens.material.emissiveIntensity = 1.2 * led[i];
     l.beam.position.copy(l.spot.position); l.beam.quaternion.copy(q); l.beam.material.opacity = 0.22 * led[i];
     if (i === 1) { camFov.position.copy(l.spot.position); camFov.quaternion.copy(q); }
   });
