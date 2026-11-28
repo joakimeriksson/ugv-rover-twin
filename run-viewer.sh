@@ -16,7 +16,7 @@
 # Inputs as run-link.sh (SBC_EMU, ESP32SIM, ESP32_ROM); HTTP (default 127.0.0.1:8000).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-threads}
+SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-all}
 ESP32SIM=${ESP32SIM:-$here/../esp32sim-gimbal}
 ESP32_ROM=${ESP32_ROM:-$HOME/.espressif/tools/esp-rom-elfs/20241011/esp32_rev300_rom.elf}
 HTTP=${HTTP:-127.0.0.1:8000}
@@ -53,7 +53,9 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     if [ "${ROS:-0}" = 1 ]; then GPU=1; ORIN_SCRIPT=${ORIN_SCRIPT:-$here/scripts/waveshare-ros.txt}; fi
     k=$here/cache/waveshare-orin
     # their bootloader's choice (extlinux.conf): kernel, initrd and command line; only the console
-    # moves from the Tegra combined UART (ttyTCU0, not modelled) to the SBSA UART (ttyAMA0)
+    # moves from the Tegra combined UART (ttyTCU0, not modelled) to the SBSA UART (ttyAMA0). The USB
+    # sound card is ALSA card 3 on the robot (after the Orin's HDA and APE cards and the webcam's mic,
+    # which are not modelled), so snd_usb_audio.index=3 puts it there
     test -s "$k/append" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
         --bpmp on $([ "${GPU:-0}" = 1 ] && echo --gpu on) --threads "${THREADS:-multi}" --uart-driver tegra --rover-uart 127.0.0.1:5500 \
@@ -61,7 +63,8 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
         --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5050}-:5000" \
         $([ "${ROS:-0}" = 1 ] && echo --hostfwd tcp:127.0.0.1:5100-:5100 --hostfwd tcp:127.0.0.1:5001-:5001) \
         --usb-serial 127.0.0.1:5700 --camera-source "http://$HTTP/camera.ppm" \
-        --initrd "$k/initrd" --append "earlycon=pl011,mmio32,0x031d0000 $(sed 's/console=ttyTCU0/console=ttyAMA0/' "$k/append")" \
+        --usb-audio --audio-out "$out/rover-audio.wav" \
+        --initrd "$k/initrd" --append "earlycon=pl011,mmio32,0x031d0000 $(sed 's/console=ttyTCU0/console=ttyAMA0/' "$k/append") snd_usb_audio.index=3" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
