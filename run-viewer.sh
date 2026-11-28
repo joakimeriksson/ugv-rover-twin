@@ -10,6 +10,8 @@
 #                               its control page (app.py, port 5000) opens at http://127.0.0.1:5050/
 #   GPU=1 ...                   ... with the GA10B GPU model: NVIDIA's nvmap/nvgpu load, and the
 #                               ROS 2 container (NVIDIA container runtime) starts
+#   the USB-C device port has a PC plugged in, as on a desk: the board's ssh (192.168.55.1:22)
+#                               at 127.0.0.1:2222, its gadget serial console at 127.0.0.1:5800
 #   WIFI=SSID:PASS ...          the emulated access point the Orin's Wi-Fi can join (default
 #                               rover-lab:rover-lab-pass); the image knows none, so it starts
 #                               its own AccessPopup hotspot, as a robot from the box does
@@ -77,6 +79,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
         $([ "${ROS:-0}" = 1 ] && echo --hostfwd tcp:127.0.0.1:5100-:5100 --hostfwd tcp:127.0.0.1:5001-:5001) \
         --usb-serial 127.0.0.1:5700 --camera-source "http://$HTTP/camera.ppm" \
         --usb-audio --audio-out "$out/rover-audio.wav" --wifi "${WIFI:-rover-lab:rover-lab-pass}" \
+        --usb-device-fwd tcp:127.0.0.1:2222-:22 --usb-device-serial 127.0.0.1:5800 \
         --initrd "$k/initrd" --append "$(cat "$k/append") snd_usb_audio.index=3" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then
