@@ -23,11 +23,20 @@ HTTP=${HTTP:-127.0.0.1:8000}
 fw=$here/firmware/build-src/.pio/build/general_driver
 out=${OUT:-$here/out}
 mkdir -p "$out"
-test -s "$fw/firmware.bin" || { echo "build the firmware first: sh firmware/fetch.sh && (cd firmware/build-src && pio run)"; exit 1; }
+# The ESP32's firmware: Waveshare's factory build (their UGV_RoverFACTORY-*.zip, merged into one
+# flash image by scripts/factory-flash.py) when present, as on a robot from the box; ESP32_FW=source
+# uses ugv_base_ros built here from source.
+factory=$here/cache/factory-fw/flash.bin
+if [ "${ESP32_FW:-factory}" = factory ] && [ -s "$factory" ]; then
+    esp_image="--flash-image $factory"
+else
+    test -s "$fw/firmware.bin" || { echo "build the firmware first: sh firmware/fetch.sh && (cd firmware/build-src && pio run), or see README (factory firmware)"; exit 1; }
+    esp_image="--bootloader $fw/bootloader.bin --ptable $fw/partitions.bin --app $fw/firmware.bin"
+fi
 test -s "$here/viewer/model/ugv_rover.urdf" || sh "$here/viewer/fetch-model.sh"
 
 "$ESP32SIM/target/release/esp32sim" --chip esp32 --board waveshare-ros-driver,sim=127.0.0.1:5600 --boot rom \
-    --rom "$ESP32_ROM" --bootloader "$fw/bootloader.bin" --ptable "$fw/partitions.bin" --app "$fw/firmware.bin" \
+    --rom "$ESP32_ROM" $esp_image \
     --uart-tcp 127.0.0.1:5501 --no-dump > "$out/esp32.log" 2>&1 &
 esp=$!
 python3 "$here/viewer/sim.py" --esp 127.0.0.1:5501 --orin 127.0.0.1:5500 --board 127.0.0.1:5600 --lidar 127.0.0.1:5700 --http "$HTTP" > "$out/sim.log" 2>&1 &

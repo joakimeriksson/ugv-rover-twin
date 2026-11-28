@@ -32,6 +32,22 @@ is that simulation.
 
 ## Run
 
+### The ESP32 firmware
+
+By default the emulated ESP32 runs Waveshare's factory firmware, the same file a UGV Rover is
+flashed with. Get `UGV_RoverFACTORY-260706.zip` from the UGV Rover wiki ("ESP32 download tool"),
+then:
+
+```sh
+mkdir -p cache/factory-fw/unpacked && unzip -j -o UGV_RoverFACTORY-260706.zip '*/bin/*' -d cache/factory-fw/unpacked
+python3 scripts/factory-flash.py cache/factory-fw/unpacked cache/factory-fw/flash.bin
+```
+
+`factory-flash.py` places the four parts at the offsets their flash tool uses (bootloader 0x1000,
+partitions 0x8000, OTA data 0xe000, app 0x10000). That build (Arduino-ESP32 3.0.7, ESP-IDF 5.1.4,
+version string 0.96) boots on the emulated board, starts the IMU's DMP and drives. `ESP32_FW=source`
+runs ugv_base_ros built from source instead (below).
+
 ```sh
 sh firmware/fetch.sh && (cd firmware/build-src && pio run)   # the ESP32 firmware (PlatformIO)
 sh run-link.sh                                                 # both emulators; the Orin drives and reads back
