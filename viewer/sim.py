@@ -7,12 +7,14 @@
                                    +-> http://HTTP/ : the 3D view (SSE /events, POST /cmd)
 
 Physics (wall-clock, 200 Hz), the ground truth:
-- Motors: the board's own model (dead band 23/255, 1.3 m/s at full duty, 50 ms lag) per side;
-  the wheels' surface speed goes back to the board, whose encoders report it.
-- Skid steering: the body moves at the mean wheel speed and turns at (vR - vL) / (TRACK * SLIP).
-  A six-wheel skid-steer rover turns slower than its wheel speeds say (the wheels scrub
-  sideways); SLIP = 1.6 is an assumption, not a measurement. So the firmware's odometry, which
-  uses TRACK alone, over-counts turns as the real one does.
+- Drive: forces (MASS, F_MAX, SCRUB below; assumptions). Each side's motors push with a linear
+  torque-speed curve (dead band 23/255, 1.3 m/s at full duty); the body's mass sets how fast it
+  speeds up, and it yaws only once the sides' torque difference beats the tyres' sideways scrub,
+  so the wheel PIDs' brief small differences do not steer it. The wheels' surface speeds go back
+  to the board, whose encoders report them.
+- Skid steering: turning, the tyres slip: the wheels turn as if the track were TRACK * SLIP wide
+  (SLIP = 1.6, an assumption), so the firmware's odometry, which uses TRACK, over-counts turns as
+  the real one does.
 - Collisions: the body is a 0.16 m circle; walls and boxes stop it while its wheels keep turning.
 - IMU: the true heading, turn rate and acceleration; battery: 11.8 V less a rough motor load.
 - Lidar: a 360-ray 2D scan at 10 Hz from the lidar's mount, what a D500 would see. The page shows
@@ -29,6 +31,14 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 TRACK = 0.172                    # ugv_config.h: the firmware's odometry geometry
 SLIP = 1.6                       # skid-steer turn scrub (assumption)
 DEAD, FULL, TAU = 23 / 255, 1.3, 0.05
+# The drivetrain as forces (assumptions; Waveshare publishes no mass or motor data). Each side's two
+# motors push with F = F_MAX * (u - wheel/FULL): full duty reaches the product page's 1.3 m/s, and
+# the body's mass gives the straight motion a time constant MASS*FULL/(2*F_MAX) = 0.15 s. To turn,
+# the four tyres must slide sideways: the body yaws only once the sides' torque difference exceeds
+# SCRUB (Coulomb), so brief small differences between the wheel PIDs do not steer it.
+MASS, F_MAX = 2.0, 2.0 * 1.3 / (2 * 0.15)       # kg, N per side
+YAW_I = MASS * (0.20 ** 2 + 0.17 ** 2) / 12      # kg m^2, a 0.20 m x 0.17 m box
+SCRUB = 0.10                                     # N m to make the tyres slide sideways
 RADIUS = 0.16                    # body footprint for collisions
 LIDAR_X, LIDAR_RANGE, RAYS = 0.04, 12.0, 360
 HZ = 200
@@ -183,13 +193,14 @@ class World:
     def __init__(self):
         self.lock = threading.Lock()
         self.esp = None; self.orin_q = None; self.orin = False; self.board = False
+        self.dropped_lines = 0                    # ESP32 lines the Orin did not read in time
         self.clients = []
         self.last_cmd = {"src": "-", "line": ""}
         self.reset()
 
     def reset(self):
         self.x = self.y = self.th = 0.0          # truth
-        self.vx = self.vy = 0.0; self.ax = self.ay = 0.0; self.w = 0.0
+        self.vx = self.vy = 0.0; self.ax = self.ay = 0.0; self.w = 0.0; self.v = 0.0
         self.wheel = [0.0, 0.0]; self.duty = [0.0, 0.0]; self.bumped = False
         self.ox = self.oy = self.oth = 0.0       # the firmware's odometry, integrated
         self.last_od = None; self.fb = {}
@@ -212,14 +223,26 @@ class World:
 
     # --- physics ---
     def step(self, dt):
-        k = 1 - math.exp(-dt / TAU)
-        for i in range(2):
-            d = self.duty[i]
-            target = 0.0 if abs(d) <= DEAD else math.copysign((abs(d) - DEAD) / (1 - DEAD) * FULL, d)
-            self.wheel[i] += (target - self.wheel[i]) * k
-            if abs(self.wheel[i]) < 1e-4 and target == 0: self.wheel[i] = 0.0
-        v = (self.wheel[0] + self.wheel[1]) / 2
-        w = (self.wheel[1] - self.wheel[0]) / (TRACK * SLIP)
+        u = [0.0 if abs(d) <= DEAD else math.copysign((abs(d) - DEAD) / (1 - DEAD), d) for d in self.duty]
+        if self.bumped:
+            # pushing against something: the body is held, the wheels spin up freely (slipping)
+            k = 1 - math.exp(-dt / TAU)
+            for i in range(2): self.wheel[i] += (u[i] * FULL - self.wheel[i]) * k
+            self.v, self.w = 0.0, 0.0
+        else:
+            f = [F_MAX * (u[i] - self.wheel[i] / FULL) for i in range(2)]
+            self.v += (f[0] + f[1]) / MASS * dt
+            torque = (f[1] - f[0]) * TRACK / 2
+            if self.w == 0.0 and abs(torque) <= SCRUB: pass          # the tyres stick: no yaw
+            else:
+                fric = SCRUB * (math.copysign(1, self.w) if self.w else math.copysign(1, torque))
+                w = self.w + (torque - fric) / YAW_I * dt
+                self.w = 0.0 if self.w and w * self.w < 0 else w        # friction stops it, never reverses it
+            # the wheels turn with the body; turning, the tyres slip (SLIP) and the encoders over-count it
+            half = self.w * TRACK * SLIP / 2
+            self.wheel = [self.v - half, self.v + half]
+            if all(x == 0 for x in u) and abs(self.v) < 1e-3 and abs(self.w) < 1e-3: self.v = self.w = 0.0; self.wheel = [0.0, 0.0]
+        v, w = (self.v, self.w) if not self.bumped else (0.0, 0.0)
         th = self.th + w * dt
         nx, ny = self.x + v * math.cos(th) * dt, self.y + v * math.sin(th) * dt
         self.bumped = collides(nx, ny)
@@ -262,7 +285,7 @@ def physics_loop(r):
         if n % (HZ // 25) == 0:                         # 25 Hz: the page
             r.publish({"x": r.x, "y": r.y, "th": r.th, "ox": r.ox, "oy": r.oy, "oth": r.oth,
                        "wheel": r.wheel, "duty": r.duty, "bumped": r.bumped, "amps": r.amps,
-                       "fb": r.fb, "cmd": r.last_cmd, "orin": r.orin, "board": r.board,
+                       "fb": r.fb, "cmd": r.last_cmd, "orin": r.orin, "board": r.board, "dropped": r.dropped_lines,
                        "scan": r.scan if n % (HZ // 10) == 0 else None})
 
 def board_loop(r, host, port):
@@ -307,13 +330,16 @@ def esp_loop(r, host, port):
             try: data = s.recv(4096)
             except OSError: data = b""
             if not data: break
-            with r.lock: oq = r.orin_q
-            if oq is not None:
-                try: oq.put_nowait(data)          # a host that stops reading loses bytes, as on a wire
-                except queue.Full: pass
             buf += data
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
+                # to the Orin by whole lines: a host that stops reading loses whole messages, never
+                # half of one (on the robot the UART's DMA keeps up; a cut line can still parse as
+                # JSON with keys missing, which Waveshare's ugv_bringup does not survive)
+                with r.lock: oq = r.orin_q
+                if oq is not None:
+                    try: oq.put_nowait(line + b"\n")
+                    except queue.Full: r.dropped_lines += 1
                 text = line.decode(errors="replace").strip()
                 if text.startswith("{"):
                     try: msg = json.loads(text)
@@ -332,7 +358,7 @@ def orin_loop(r, host, port):
     while True:
         c, _ = srv.accept()
         print("[sim] Orin connected", flush=True)
-        q = queue.Queue(maxsize=64)
+        q = queue.Queue(maxsize=4096)                 # lines
         def writer():
             while True:
                 data = q.get()

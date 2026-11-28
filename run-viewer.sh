@@ -16,7 +16,7 @@
 # Inputs as run-link.sh (SBC_EMU, ESP32SIM, ESP32_ROM); HTTP (default 127.0.0.1:8000).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-serial}
+SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-threads}
 ESP32SIM=${ESP32SIM:-$here/../esp32sim-rover}
 ESP32_ROM=${ESP32_ROM:-$HOME/.espressif/tools/esp-rom-elfs/20241011/esp32_rev300_rom.elf}
 HTTP=${HTTP:-127.0.0.1:8000}
@@ -45,7 +45,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     k=$here/cache/waveshare-orin
     test -s "$k/Image" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
-        --bpmp on $([ "${GPU:-0}" = 1 ] && echo --gpu on) --uart-driver tegra --rover-uart 127.0.0.1:5500 \
+        --bpmp on $([ "${GPU:-0}" = 1 ] && echo --gpu on) --threads "${THREADS:-multi}" --uart-driver tegra --rover-uart 127.0.0.1:5500 \
         --usb-drive "$WAVESHARE_IMAGE" --kernel "$k/Image" \
         --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5050}-:5000" \
         $([ "${ROS:-0}" = 1 ] && echo --hostfwd tcp:127.0.0.1:5100-:5100 --hostfwd tcp:127.0.0.1:5001-:5001) \
