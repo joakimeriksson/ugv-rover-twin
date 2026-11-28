@@ -95,19 +95,28 @@ ROS=1 WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
 laser odometry, odometry) and `ugv_web_app` (vizanti) in the container. Vizanti, their ROS web UI,
 opens at http://127.0.0.1:5100/ (rosbridge on 5001).
 
-Checked with ROS's own tools in the container: `/scan` carries the simulated lidar, `/odom` follows
-the ESP32's wheel odometry, and `/cmd_vel` drives the simulated rover. After a 0.2 m/s run, `/odom`
-said (2.123, -0.346) where the simulation's truth was (2.120, -0.383).
+Checked with ROS's own tools in the container:
+- `/scan` carries the simulated lidar at 10.00 Hz, with no lidar timeouts.
+- `/odom` follows the ESP32's wheel odometry.
+- `/cmd_vel` drives the simulated rover.
 
-Two details of Waveshare's software show up here as they would on the robot:
+After a 0.2 m/s run, `/odom` read (1.585, 0.414), yaw 0.40, where the simulation's truth was
+(1.587, 0.418), heading 0.39. After a turn at 0.5 rad/s it read (1.619, 0.376), yaw 2.00, against
+the truth's (1.619, 0.380), heading 1.95. rf2o's laser odometry agrees, and vizanti on
+http://127.0.0.1:5100/ shows the rover's TF.
+
+Three details of Waveshare's software show up here as they would on the robot:
 - The firmware's `T:13` (ROS velocity) does not reset its 3 s heartbeat, so the last `/cmd_vel` holds
   until the next one: publish a zero twist to stop.
-- Their ldlidar node publishes 0..2π while rf2o assumes a centred scan, so rf2o's translation is
-  mirrored. Its rotation, which their launch uses ("lidar as IMU"), is unaffected.
+- `ugv_bringup` opens `/dev/ttyTHS1` mid-line and, on the first parse error, flushes the port but
+  keeps half a line. The spliced line can parse with keys missing, and the node dies
+  (`KeyError: 'gx'`). `scripts/waveshare-ros.txt` pauses the ESP32's feedback (`{"T":131,"cmd":0}`)
+  until the nodes have the port open.
+- The lidar needs range noise (sim.py adds 10 mm): rf2o weights beams by `1/sqrt(...)` of range
+  differences, and exactly equal neighbouring ranges make that infinite.
 
-Limits: the emulated Orin runs its 6 cores on one host thread, far slower than the real Orin.
-Under ROS's load its clock falls behind and then catches up in jumps, so the lidar node reports
-timeouts and `/scan` arrives at ~4 Hz instead of 10.
+Speed: the launcher runs the Orin with `--threads multi` (a host thread per core). On one thread
+the ROS stack fell behind real time: the lidar node reported timeouts, and `/scan` came at ~4 Hz.
 
 Not there yet: the pan-tilt servos (the image is set up without the pan-tilt module: `config.yaml`
 `module_type: 0`), real-time speed for the ROS stack.
