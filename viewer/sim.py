@@ -23,7 +23,7 @@ Physics (wall-clock, 200 Hz), the ground truth:
 UART bytes pass through unchanged. The page can send JSON commands, as a second host would.
 Standard library only.
 """
-import argparse, json, math, os, queue, socket, struct, threading, time
+import argparse, json, math, os, queue, random, socket, struct, threading, time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 TRACK = 0.172                    # ugv_config.h: the firmware's odometry geometry
@@ -82,13 +82,17 @@ def ld_crc(b):
     for x in b: c = LD_CRC[c ^ x]
     return c
 
-def ld19_packets(scan, t_ms):
+LIDAR_NOISE = 0.010   # m, Gaussian range noise (an assumption, of the LD19's error class). Without
+                      # it equal neighbouring ranges make rf2o's beam weights infinite (NaN odometry).
+
+def ld19_packets(scan, t_ms, noise=LIDAR_NOISE):
     """One revolution (360 rays, robot frame, counter-clockwise from ahead) as 30 LD19 packets."""
     out = bytearray()
     for k in range(30):
         p = bytearray(struct.pack("<BBHH", 0x54, 0x2C, 3600, k * 1200))
         for j in range(12):
             d = scan[(90 - (12 * k + j)) % RAYS]
+            if d < LIDAR_RANGE: d = max(0.03, d + random.gauss(0.0, noise)) if noise else d
             p += struct.pack("<HB", int(d * 1000), 200) if d < LIDAR_RANGE else struct.pack("<HB", 0, 0)
         p += struct.pack("<HH", (12 * k + 11) * 100, (t_ms + k * 100 // 30) % 30000)
         p.append(ld_crc(p))
