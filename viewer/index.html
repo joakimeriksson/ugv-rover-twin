@@ -91,6 +91,8 @@ let lidarX = 0.04;
 // --- the rover, from Waveshare's URDF ---
 const rover = new THREE.Group(); scene.add(rover);
 const wheels = [];                                     // { motion, axis, side }
+const joints = {};                                     // name -> { motion, axis }
+let pt = [0, 0];                                       // gimbal pan, tilt (degrees, firmware convention = joint angles)
 const roverLinks = {};
 const vec = s => (s || "0 0 0").trim().split(/\s+/).map(Number);
 const place = (obj, origin) => {
@@ -121,6 +123,7 @@ async function loadRover() {
     const frame = new THREE.Group(); place(frame, j.querySelector("origin"));
     const motion = new THREE.Group(); frame.add(motion); motion.add(child); parent.add(frame); children.add(child.name);
     const name = j.getAttribute("name");
+    joints[name] = { motion, axis: new THREE.Vector3(...vec(j.querySelector("axis")?.getAttribute("xyz") || "0 0 1")).normalize() };
     if (j.getAttribute("type") === "continuous" && /wheel/.test(name))
       wheels.push({ motion, axis: new THREE.Vector3(...vec(j.querySelector("axis")?.getAttribute("xyz") || "0 1 0")).normalize(), side: name.startsWith("left") ? 0 : 1 });
   }
@@ -128,7 +131,7 @@ async function loadRover() {
 }
 loadRover();
 
-// --- the rover's cameras, looking along the base's +x (the pan-tilt sits at zero: its ST3215 servos are not modelled) ---
+// --- the rover's cameras: the front one along the base's +x, the pan-tilt one where the gimbal points it ---
 // Pan-tilt camera: the product page's 5MP, 175 degree wide-angle, drawn as a 120 degree-wide pinhole (a pinhole cannot
 // show 175). Front: the OAK-D Lite colour camera, about 69 degrees wide.
 const vfov = (hdeg, aspect) => 2 * Math.atan(Math.tan(hdeg * Math.PI / 360) / aspect) * 180 / Math.PI;
@@ -184,6 +187,7 @@ es.onmessage = e => {
   const m = JSON.parse(e.data);
   if (m.log) { logLines.push(m.log); if (logLines.length > 14) logLines.shift(); logEl.textContent = logLines.join("\n"); return; }
   if (m.world) { buildWorld(m.world); return; }
+  if (Array.isArray(m.pt) && m.pt.length === 2) pt = m.pt;
   const f = m.fb || {};
   const odl = f.odl !== undefined ? f.odl / 100 : 0, odr = f.odr !== undefined ? f.odr / 100 : 0;
   Object.assign(target, { x: m.x, y: m.y, th: m.th, odl, odr });
@@ -238,6 +242,10 @@ renderer.setAnimationLoop(() => {
     const a = (w.side ? shown.odr : shown.odl) / WHEEL_R;
     w.motion.quaternion.setFromAxisAngle(w.axis, w.axis.y ? a / w.axis.y : a);
   }
+  // the gimbal: Waveshare's ugv_driver sends the URDF joint angles as T:134 X/Y, so they are the joint angles
+  const pj = joints["pt_base_link_to_pt_link1"], tj = joints["pt_link1_to_pt_link2"];
+  if (pj) pj.motion.quaternion.setFromAxisAngle(pj.axis, pt[0] * Math.PI / 180);
+  if (tj) tj.motion.quaternion.setFromAxisAngle(tj.axis, pt[1] * Math.PI / 180);
   addTrail(shown.x, shown.y);
   if (follow) { const d = rover.position.clone().sub(prev); camera.position.add(d); controls.target.set(shown.x, shown.y, 0.08); }
   sun.position.set(shown.x + 2, shown.y - 3, 5); sun.target.position.set(shown.x, shown.y, 0);
@@ -250,7 +258,11 @@ renderer.setAnimationLoop(() => {
   pips.forEach((p, i) => {
     const l = roverLinks[p.link]; if (!l) return;
     l.getWorldPosition(tmpV); p.cam.position.copy(tmpV);
-    p.cam.quaternion.copy(rover.quaternion).multiply(toCam);
+    p.cam.quaternion.copy(rover.quaternion);
+    if (p.link === "pt_camera_link")   // pan + right (about -z), tilt + up (about -y), in the base frame
+      p.cam.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -pt[0] * Math.PI / 180))
+        .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pt[1] * Math.PI / 180));
+    p.cam.quaternion.multiply(toCam);
     const x = innerWidth - pw - 16, top = 16 + i * (ph + 26);
     Object.assign(p.el.style, { left: x + "px", top: top + ph + 2 + "px", width: pw + "px" });
     renderer.setViewport(x, innerHeight - top - ph, pw, ph); renderer.setScissor(x, innerHeight - top - ph, pw, ph);

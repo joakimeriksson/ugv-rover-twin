@@ -109,7 +109,7 @@ def ld19_packets(scan, t_ms, noise=LIDAR_NOISE):
         out += p
     return bytes(out)
 
-# The pan-tilt camera (URDF: pt_base_link .. pt_camera_link at pan = tilt = 0), what Waveshare's
+# The pan-tilt camera (URDF: pt_base_link .. pt_camera_link; pointed by the gimbal's servos), what Waveshare's
 # app streams: a column raycaster over the same room, boxes and a checkered floor, rendered small
 # and served as a stream of PPM images (/camera.ppm) that ffmpeg (sbc-emu's --camera-source) reads.
 CAM_X, CAM_Z, CAM_HFOV = 0.039, 0.231, math.radians(120)
@@ -165,9 +165,7 @@ def render_camera(x, y, th, pan=0.0, tilt=0.0):
 def camera_ppm(r):
     with r.lock:
         x, y, th = r.x, r.y, r.th
-        fb = r.fb or {}
-    try: pan, tilt = math.radians(float(fb.get("pan", 0))), math.radians(float(fb.get("tilt", 0)))
-    except (TypeError, ValueError): pan = tilt = 0.0
+        pan, tilt = -math.radians(r.pt[0]), math.radians(r.pt[1])   # render_camera: pan + left
     return b"P6\n%d %d\n255\n" % (CAM_W, CAM_H) + render_camera(x, y, th, pan, tilt)
 
 def lidar_loop(r, host, port):
@@ -194,6 +192,7 @@ class World:
         self.lock = threading.Lock()
         self.esp = None; self.orin_q = None; self.orin = False; self.board = False
         self.dropped_lines = 0                    # ESP32 lines the Orin did not read in time
+        self.pt = [0.0, 0.0]                      # gimbal pan, tilt (degrees, firmware convention)
         self.clients = []
         self.last_cmd = {"src": "-", "line": ""}
         self.reset()
@@ -285,7 +284,7 @@ def physics_loop(r):
         if n % (HZ // 25) == 0:                         # 25 Hz: the page
             r.publish({"x": r.x, "y": r.y, "th": r.th, "ox": r.ox, "oy": r.oy, "oth": r.oth,
                        "wheel": r.wheel, "duty": r.duty, "bumped": r.bumped, "amps": r.amps,
-                       "fb": r.fb, "cmd": r.last_cmd, "orin": r.orin, "board": r.board, "dropped": r.dropped_lines,
+                       "fb": r.fb, "cmd": r.last_cmd, "orin": r.orin, "board": r.board, "dropped": r.dropped_lines, "pt": r.pt,
                        "scan": r.scan if n % (HZ // 10) == 0 else None})
 
 def board_loop(r, host, port):
@@ -316,6 +315,11 @@ def board_loop(r, host, port):
                 d = m.get("duty") if isinstance(m, dict) else None
                 if isinstance(d, list) and len(d) == 2 and all(isinstance(v, (int, float)) for v in d):
                     r.duty = [max(-1.0, min(1.0, float(v))) for v in d]
+                # the gimbal servos' present angles, degrees in the firmware's convention (T:133 X/Y:
+                # pan + right, tilt + up; the URDF's joint angles, as Waveshare's ugv_driver sends them)
+                pt = m.get("pt") if isinstance(m, dict) else None
+                if isinstance(pt, list) and len(pt) == 2 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in pt):
+                    r.pt = [float(pt[0]), float(pt[1])]
         stop.set(); c.close(); r.board = False; r.duty = [0.0, 0.0]
         print("[sim] board disconnected", flush=True)
 

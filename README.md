@@ -143,8 +143,13 @@ Three details of Waveshare's software show up here as they would on the robot:
 Speed: the launcher runs the Orin with `--threads multi` (a host thread per core). On one thread
 the ROS stack fell behind real time: the lidar node reported timeouts, and `/scan` came at ~4 Hz.
 
-Not there yet: the pan-tilt servos (the image is set up without the pan-tilt module: `config.yaml`
-`module_type: 0`), real-time speed for the ROS stack.
+The pan-tilt: esp32sim models the gimbal's two ST3215 bus servos on the ESP32's UART1. Waveshare's
+firmware drives them and reads them back, and T:1001 reports `pan`/`tilt`. The board passes the
+angles to sim.py (`"pt"`), which points the rendered camera and turns the model on the 3D page.
+Waveshare's image is set up without the pan-tilt module (`config.yaml` `module_type: 0`, sent to
+the ESP32 as `{"T":900,"main":2,"module":0}` at boot). Set `module_type: 2` there, as on a pan-tilt
+rover, or send `{"T":900,"main":2,"module":2}`, and the gimbal commands (`T:133`/`T:134`, their
+page's pan-tilt controls, ROS's joint states via ugv_driver) move it.
 
 `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.

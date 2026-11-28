@@ -17,7 +17,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 SBC_EMU=${SBC_EMU:-$here/../sbc-emu-orin-threads}
-ESP32SIM=${ESP32SIM:-$here/../esp32sim-rover}
+ESP32SIM=${ESP32SIM:-$here/../esp32sim-gimbal}
 ESP32_ROM=${ESP32_ROM:-$HOME/.espressif/tools/esp-rom-elfs/20241011/esp32_rev300_rom.elf}
 HTTP=${HTTP:-127.0.0.1:8000}
 fw=$here/firmware/build-src/.pio/build/general_driver
@@ -52,14 +52,16 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     # copy-on-write USB drive. Their app (ugv_jetson/app.py) starts from cron and opens /dev/ttyTHS1.
     if [ "${ROS:-0}" = 1 ]; then GPU=1; ORIN_SCRIPT=${ORIN_SCRIPT:-$here/scripts/waveshare-ros.txt}; fi
     k=$here/cache/waveshare-orin
-    test -s "$k/Image" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
+    # their bootloader's choice (extlinux.conf): kernel, initrd and command line; only the console
+    # moves from the Tegra combined UART (ttyTCU0, not modelled) to the SBSA UART (ttyAMA0)
+    test -s "$k/append" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
         --bpmp on $([ "${GPU:-0}" = 1 ] && echo --gpu on) --threads "${THREADS:-multi}" --uart-driver tegra --rover-uart 127.0.0.1:5500 \
         --usb-drive "$WAVESHARE_IMAGE" --kernel "$k/Image" \
         --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5050}-:5000" \
         $([ "${ROS:-0}" = 1 ] && echo --hostfwd tcp:127.0.0.1:5100-:5100 --hostfwd tcp:127.0.0.1:5001-:5001) \
         --usb-serial 127.0.0.1:5700 --camera-source "http://$HTTP/camera.ppm" \
-        --append "earlycon=pl011,mmio32,0x031d0000 console=ttyAMA0,115200 root=PARTUUID=$(cat "$k/partuuid") rw rootwait rootfstype=ext4 net.ifnames=0" \
+        --initrd "$k/initrd" --append "earlycon=pl011,mmio32,0x031d0000 $(sed 's/console=ttyTCU0/console=ttyAMA0/' "$k/append")" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
