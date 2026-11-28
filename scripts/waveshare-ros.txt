@@ -1,8 +1,9 @@
 # Waveshare's ROS 2 stack on their image, as their ugv_ws README runs it (needs GPU=1: the
 # container uses NVIDIA's runtime). Their app holds /dev/ttyTHS1, so it is stopped first, as on the
 # robot. Then, in the ugv_jetson_ros_humble container: the chassis, lidar and odometry
-# (ugv_bringup bringup_lidar.launch.py) and the web UI (ugv_web_app: vizanti on 5100, rosbridge on
-# 5001; run-viewer.sh forwards both). The ESP32's feedback stream is paused while the nodes open
+# (ugv_bringup bringup_lidar.launch.py), the web UI (vizanti on 5100, rosbridge on 5001;
+# run-viewer.sh forwards both) with a layout showing the map and the scan, and SLAM (the parts of
+# their ugv_slam gmapping.launch.py that bringup_lidar does not already start). The ESP32's feedback stream is paused while the nodes open
 # /dev/ttyTHS1: ugv_bringup's reader, opened mid-line, flushes the port on its first parse error but
 # keeps half a line, and the spliced line can parse with keys missing (KeyError 'gx'). The console then stays with the script (sbc-emu ends when a
 # script does), so the last step waits.
@@ -15,9 +16,12 @@ serial until pgrep -f ugv_jetson/app.py >/dev/null; do sleep 2; done; sleep 5; p
 wait-serial CONTAINER_ UP
 serial F() { stty -F /dev/ttyTHS1 115200 raw -echo; printf '{"T":131,"cmd":%s}' "$1" > /dev/ttyTHS1; echo > /dev/ttyTHS1; }; F 0\r
 serial D() { echo jetson | sudo -S -p '' docker exec -d ugv_jetson_ros_humble bash -c "export UGV_MODEL=ugv_rover LDLIDAR_MODEL=ld19; source /opt/ros/humble/setup.bash; source /home/ws/ugv_ws/install/setup.bash; exec $1"; }\r
-serial D 'ros2 launch ugv_bringup bringup_lidar.launch.py > /tmp/bringup.log 2>&1'; D 'ros2 launch ugv_web_app bringup.launch.py host:=0.0.0.0 > /tmp/web.log 2>&1'; echo "ROS_" "STARTED"\r
+serial printf '%s' '{"navbar":[{"type":"settings","id":"settings_default"},{"type":"rosbridge","id":"rosbridge_default"},{"type":"grid","id":"grid_default"},{"type":"tf","id":"tf_default"},{"type":"map","id":"map_rover","container_id":"icon_container"},{"type":"scan","id":"scan_rover","container_id":"icon_container"}],"view":{"center":{"x":0,"y":0},"scale":60},"grid_default":{"size":1,"thickness":1,"colour":"#3e556a"},"settings_default":{"fixed_frame":"map","background_color":"#273444"},"tf_default":{"show_names":false,"show_axes":true,"show_lines":false,"scale":1,"frame_visibility":{"base_link":true,"map":true,"odom":false,"base_footprint":false,"left_down_wheel_link":false,"left_up_wheel_link":false,"right_down_wheel_link":false,"right_up_wheel_link":false,"pt_base_link":false,"pt_link1":false,"pt_link2":false}},"uid":2,"map_rover":{"topic":"/map","opacity":"0.8","colour_scheme":0,"throttle":"1000","use_timestamp":false},"scan_rover":{"topic":"/scan","opacity":"1","thickness":"0.03","color":"#ff1100","throttle":"200"}}' > ~/vizanti_rover.json\r
+serial D 'ros2 launch ugv_bringup bringup_lidar.launch.py > /tmp/bringup.log 2>&1'; D 'ros2 launch vizanti_server vizanti_server.launch.py host:=0.0.0.0 default_widget_config:=/home/ws/vizanti_rover.json > /tmp/web.log 2>&1'; echo "ROS_" "STARTED"\r
 wait-serial ROS_ STARTED
 serial until [ "$(echo jetson | sudo -S -p '' fuser /dev/ttyTHS1 2>/dev/null | wc -w)" -ge 2 ]; do sleep 2; done; sleep 2; F 1; echo "FEEDBACK_" "ON"\r
 wait-serial FEEDBACK_ ON
+serial D 'ros2 launch slam_gmapping mapping.launch.py > /tmp/slam.log 2>&1'; D 'ros2 launch robot_pose_publisher robot_pose_publisher_launch.py > /tmp/robot_pose.log 2>&1'; echo "SLAM_" "STARTED"\r
+wait-serial SLAM_ STARTED
 serial sleep 999999\r
 wait-serial NEVER_

@@ -90,10 +90,19 @@ model, the image's own `nvmap` and `nvgpu` modules load, and the container comes
 ROS=1 WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
 ```
 
-`scripts/waveshare-ros.txt` does what their README says: it stops their app (it holds
-`/dev/ttyTHS1`), then starts `ugv_bringup bringup_lidar.launch.py` (chassis driver, LD19 lidar, rf2o
-laser odometry, odometry) and `ugv_web_app` (vizanti) in the container. Vizanti, their ROS web UI,
-opens at http://127.0.0.1:5100/ (rosbridge on 5001).
+`scripts/waveshare-ros.txt` does what their README says. It stops their app (it holds
+`/dev/ttyTHS1`), then starts these in the container:
+- `ugv_bringup bringup_lidar.launch.py`: chassis driver, LD19 lidar, rf2o laser odometry and
+  odometry;
+- gmapping SLAM: the parts of `ugv_slam gmapping.launch.py` that bringup does not already start;
+- vizanti, their ROS web UI, with a layout that shows the map and the scan. It opens at
+  http://127.0.0.1:5100/ (rosbridge on 5001).
+
+Drive the rover from the 3D page (W/A/S/D) and the map builds up in vizanti: gmapping maps the
+simulated room's walls and boxes from the emulated lidar.
+
+Vizanti keeps its layout in the browser per site. A browser that opened it before keeps its old
+layout until its site data for it is cleared, or open it as http://localhost:5100/ instead.
 
 Checked with ROS's own tools in the container:
 - `/scan` carries the simulated lidar at 10.00 Hz, with no lidar timeouts.
