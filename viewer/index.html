@@ -124,10 +124,11 @@ const wheels = [];                                     // { motion, axis, side }
 const joints = {};                                     // name -> { motion, axis }
 let pt = [0, 0];                                       // gimbal pan, tilt (degrees, firmware convention = joint angles)
 let led = [0, 0];                                      // LED lights IO4 (by the depth camera), IO5 (by the USB camera), 0..1
-// The lights, warm yellow as on Waveshare's product photos. IO4: the two headlights, each in the
-// triangular pocket recessed into a front corner of the body (base_link's mesh: the raised front face at
-// x 0.082 is a trapezoid, y ±0.083 at z 0.019 narrowing to ±0.062 at z 0.040; the pockets' back faces are
-// at x 0.065 between y ±0.061..±0.080, z 0.004..0.038; the lamp is the triangle's inscribed circle: centre y ±0.0698, z 0.0192, r 7.1 mm).
+// The lights, warm yellow as on Waveshare's product photos. IO4: the two headlights fill the triangular
+// ends of the front bar, outside the OAK-D (Waveshare's photo of the six-wheel Rover with the depth camera).
+// In base_link's mesh those are the pockets recessed into the front corners: back faces at x 0.065, a
+// triangle (y ±0.061..±0.080, z 0.004..0.038) whose inscribed circle (centre y ±0.0698, z 0.0192, r 7.1 mm)
+// is the lens.
 // IO5: the lamp 2.2 cm above the pan-tilt camera's lens, along the camera's own up (`at` is in the
 // camera's pointing frame for it, in base_link's frame for the headlights).
 const LAMP = 0xffd98a;
@@ -135,7 +136,7 @@ const lamps = [["base_link", 0, [0.067, 0.0698, 0.0192]], ["base_link", 0, [0.06
                ["pt_camera_link", 1, [0.006, 0, 0.022]]].map(([link, ch, at]) => {
   const spot = new THREE.SpotLight(LAMP, 0, 8, ch === 0 ? 0.5 : 0.55, 0.5, 1.6); spot.castShadow = false;
   // the lens: a small disc of warm glass that glows when lit
-  const lensGeo = new THREE.CylinderGeometry(ch === 0 ? 0.006 : 0.009, ch === 0 ? 0.006 : 0.009, 0.004, 24); lensGeo.rotateZ(Math.PI / 2);   // a disc facing +x
+  const lensGeo = new THREE.CylinderGeometry(ch === 0 ? 0.007 : 0.009, ch === 0 ? 0.007 : 0.009, 0.004, 24); lensGeo.rotateZ(Math.PI / 2);   // a disc facing +x
   const lens = new THREE.Mesh(lensGeo, new THREE.MeshStandardMaterial({ color: 0x8a7448, emissive: LAMP, emissiveIntensity: 0, roughness: 0.15, metalness: 0.1 }));
   scene.add(spot, spot.target, lens);
   // a visible beam: a translucent cone along the light, as bright as the LED
