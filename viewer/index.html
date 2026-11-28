@@ -50,16 +50,23 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
 const WHEEL_R = 0.04;
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);               // ROS: z up, x forward
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0f1216);
-scene.fog = new THREE.Fog(0x0f1216, 6, 18);
+scene.background = new THREE.Color(0x1c2027);
+scene.fog = new THREE.Fog(0x1c2027, 8, 22);
+// image-based lighting: reflections and soft fill on the metal and plastic (a studio-like room)
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(renderer), 0.04).texture;   // each material sets envMapIntensity
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 100);
 camera.layers.enable(1);                               // the main view also draws the helpers (layer 1)
 camera.position.set(-1.2, -1.2, 0.9);
@@ -67,24 +74,43 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0, 0.08); controls.enableDamping = true;
 addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
-scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x20242a, 1.1));
-const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-sun.position.set(2, -3, 5); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+scene.add(new THREE.HemisphereLight(0xe8eefc, 0x2a2622, 0.45));
+const sun = new THREE.DirectionalLight(0xfff6e8, 2.4);                 // a warm ceiling light, slightly off-axis
+sun.position.set(2, -3, 5); sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.bias = -0.0002; sun.shadow.normalBias = 0.01; sun.shadow.radius = 4;
 Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4 });
 scene.add(sun, sun.target);
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x1a1f26, roughness: 0.95 }));
+// polished concrete: a procedural texture (mottling and fine speckle), repeated every metre
+function concrete(size = 512) {
+  const c = document.createElement("canvas"); c.width = c.height = size; const g = c.getContext("2d");
+  g.fillStyle = "#7d7a75"; g.fillRect(0, 0, size, size);
+  for (let i = 0; i < 900; i++) {           // soft blotches
+    const x = Math.random() * size, y = Math.random() * size, r = 8 + Math.random() * 40, v = 110 + Math.random() * 30;
+    const grad = g.createRadialGradient(x, y, 0, x, y, r); grad.addColorStop(0, `rgba(${v},${v - 3},${v - 8},0.10)`); grad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = grad; g.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  const img = g.getImageData(0, 0, size, size);
+  for (let i = 0; i < img.data.length; i += 4) { const n = (Math.random() - 0.5) * 14; img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(40, 40);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t;
+}
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ map: concrete(), roughness: 0.62, metalness: 0.0, envMapIntensity: 0.35 }));
 floor.receiveShadow = true; scene.add(floor);
-const grid = new THREE.GridHelper(40, 80, 0x5a6878, 0x3a4450); grid.rotation.x = Math.PI / 2; grid.position.z = 0.002; scene.add(grid);
+// a faint 1 m grid as a measure on the floor
+const grid = new THREE.GridHelper(40, 40, 0x3a3f46, 0x3a3f46); grid.rotation.x = Math.PI / 2; grid.position.z = 0.001;
+grid.material.transparent = true; grid.material.opacity = 0.35; scene.add(grid);
 // the world comes from the simulation: walls of the room and the boxes, which are solid there
 function buildWorld(w) {
   const [x0, y0, x1, y1] = w.room, H = 0.4, T = 0.05;
-  const wall = new THREE.MeshStandardMaterial({ color: 0x3b4450, roughness: 0.9, transparent: true, opacity: 0.85 });
+  const wall = new THREE.MeshStandardMaterial({ color: 0xd8d4cc, roughness: 0.88, envMapIntensity: 0.4 });            // painted walls
   for (const [cx, cy, sx, sy] of [[(x0 + x1) / 2, y0 - T / 2, x1 - x0 + 2 * T, T], [(x0 + x1) / 2, y1 + T / 2, x1 - x0 + 2 * T, T],
                                   [x0 - T / 2, (y0 + y1) / 2, T, y1 - y0], [x1 + T / 2, (y0 + y1) / 2, T, y1 - y0]]) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, H), wall); m.position.set(cx, cy, H / 2); m.receiveShadow = m.castShadow = true; scene.add(m);
   }
   for (const [cx, cy, hx, hy, h, c] of w.boxes) {
-    const b = new THREE.Mesh(new THREE.BoxGeometry(2 * hx, 2 * hy, h), new THREE.MeshStandardMaterial({ color: c, roughness: 0.6 }));
+    const b = new THREE.Mesh(new RoundedBoxGeometry(2 * hx, 2 * hy, h, 3, Math.min(0.012, hx, hy)),
+                             new THREE.MeshStandardMaterial({ color: c, roughness: 0.72, metalness: 0.0, envMapIntensity: 0.45 }));
     b.position.set(cx, cy, h / 2); b.castShadow = b.receiveShadow = true; scene.add(b);
   }
   lidarX = w.lidar_x;
@@ -97,17 +123,20 @@ const wheels = [];                                     // { motion, axis, side }
 const joints = {};                                     // name -> { motion, axis }
 let pt = [0, 0];                                       // gimbal pan, tilt (degrees, firmware convention = joint angles)
 let led = [0, 0];                                      // LED lights IO4 (by the depth camera), IO5 (by the USB camera), 0..1
-// the two lights: a spot each, placed at its camera mount every frame, and a small glowing lens
-const lamps = ["3d_camera_link", "pt_camera_link"].map(link => {
-  const spot = new THREE.SpotLight(0xfff4e0, 0, 8, 0.55, 0.5, 1.6); spot.castShadow = false;
+// The lights: IO4 is the chassis's two headlights in its front corners, like a car's (positions on the
+// front face of Waveshare's base_link mesh, an estimate); IO5 is the light by the pan-tilt camera.
+// A spot each, placed every frame, with a small glowing lens and a visible beam.
+const lamps = [["base_link", 0, [0.118, 0.045, -0.012]], ["base_link", 0, [0.118, -0.045, -0.012]],
+               ["pt_camera_link", 1, [0, 0, 0]]].map(([link, ch, at]) => {
+  const spot = new THREE.SpotLight(0xfff4e0, 0, 8, ch === 0 ? 0.5 : 0.55, 0.5, 1.6); spot.castShadow = false;
   const lens = new THREE.Mesh(new THREE.SphereGeometry(0.008, 12, 8), new THREE.MeshBasicMaterial({ color: 0x333333 }));
   scene.add(spot, spot.target, lens);
   // a visible beam: a translucent cone along the light, as bright as the LED
-  const beam = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.6, 24, 1, true),
+  const beam = new THREE.Mesh(ch === 0 ? new THREE.ConeGeometry(0.1, 0.45, 20, 1, true) : new THREE.ConeGeometry(0.16, 0.6, 24, 1, true),
     new THREE.MeshBasicMaterial({ color: 0xfff1c2, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
-  beam.geometry.translate(0, -0.3, 0); beam.geometry.rotateZ(Math.PI / 2);   // apex at the lamp, opening along +x
+  beam.geometry.translate(0, ch === 0 ? -0.225 : -0.3, 0); beam.geometry.rotateZ(Math.PI / 2);   // apex at the lamp, opening along +x
   scene.add(beam);
-  return { link, spot, lens, beam };
+  return { link, ch, at: new THREE.Vector3(...at), spot, lens, beam };
 });
 // where the pan-tilt camera looks: its field of view as a wire pyramid (120 degrees wide, 4:3), 0.16 m long
 const fovGeo = (() => {
@@ -122,6 +151,19 @@ scene.add(camFov);
 const HELPERS = 1;
 camFov.layers.set(HELPERS); lamps.forEach(l => l.beam.layers.set(HELPERS));
 const roverLinks = {};
+// The URDF colours every part the same grey; finishes by part, after Waveshare's product photos (an
+// approximation): dark anodised aluminium chassis, rubber tyres, matte black lidar, aluminium depth
+// camera and pan-tilt, a glossy black camera.
+function finish(link, rgba) {
+  const f = (color, metalness, roughness) => new THREE.MeshStandardMaterial({ color, metalness, roughness, envMapIntensity: 0.7 });
+  if (/wheel/.test(link)) return f(0x17181a, 0.0, 0.9);
+  if (link === "base_link") return f(0x2e3238, 0.65, 0.42);
+  if (link === "base_lidar_link") return f(0x1b1c1f, 0.1, 0.55);
+  if (link === "3d_camera_link") return f(0x8a8e94, 0.85, 0.32);
+  if (link === "pt_camera_link") return f(0x111214, 0.2, 0.22);
+  if (/^pt_/.test(link)) return f(0x3a3d42, 0.75, 0.38);
+  return f(new THREE.Color(rgba[0], rgba[1], rgba[2]), 0.35, 0.5);
+}
 const vec = s => (s || "0 0 0").trim().split(/\s+/).map(Number);
 const place = (obj, origin) => {
   if (!origin) return;
@@ -141,7 +183,7 @@ async function loadRover() {
     const url = mesh.getAttribute("filename").replace("package://ugv_description/", "model/");
     loader.load(url, geo => {
       geo.computeVertexNormals();
-      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: new THREE.Color(rgba[0], rgba[1], rgba[2]), metalness: 0.35, roughness: 0.5 }));
+      const m = new THREE.Mesh(geo, finish(g.name, rgba));
       m.castShadow = m.receiveShadow = true; holder.add(m);
     });
   }
@@ -275,10 +317,10 @@ renderer.setAnimationLoop(() => {
   const pj = joints["pt_base_link_to_pt_link1"], tj = joints["pt_link1_to_pt_link2"];
   if (pj) pj.motion.quaternion.setFromAxisAngle(pj.axis, pt[0] * Math.PI / 180);
   if (tj) tj.motion.quaternion.setFromAxisAngle(tj.axis, pt[1] * Math.PI / 180);
-  lamps.forEach((l, i) => {
+  lamps.forEach(l => {
     const lk = roverLinks[l.link]; if (!lk) return;
-    lk.getWorldPosition(l.spot.position); l.lens.position.copy(l.spot.position);
-    const q = rover.quaternion.clone();
+    l.spot.position.copy(lk.localToWorld(l.at.clone())); l.lens.position.copy(l.spot.position);
+    const q = rover.quaternion.clone(), i = l.ch;
     if (i === 1) q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -pt[0] * Math.PI / 180))
                   .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pt[1] * Math.PI / 180));
     l.spot.target.position.copy(l.spot.position).add(new THREE.Vector3(1, 0, 0).applyQuaternion(q));

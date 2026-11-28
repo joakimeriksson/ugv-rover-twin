@@ -132,9 +132,10 @@ WALL_H = 0.4                                          # as the page draws them
 CAM_W, CAM_H = 320, 240
 SEG_LOOK = [(0.40, (0x3b, 0x44, 0x50))] * 4 + [(b[4], tuple(int(b[5][i:i + 2], 16) for i in (1, 3, 5))) for b in BOXES for _ in range(4)]
 
-def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0):
+def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0, headlights=0.0):
     """One RGB frame (CAM_W x CAM_H) from the camera; pan, tilt in radians (left, up positive);
-    light 0..1: the LED beside the camera (IO5), lighting what is in front of it, falling off with distance."""
+    light 0..1: the LED beside the camera (IO5), lighting what is in front of it, falling off with distance;
+    headlights 0..1: the chassis's two front lights (IO4), along the rover's heading whatever the gimbal does."""
     W, H = CAM_W, CAM_H
     f = (W / 2) / math.tan(CAM_HFOV / 2)
     ox, oy = x + CAM_X * math.cos(th), y + CAM_X * math.sin(th)
@@ -147,7 +148,12 @@ def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0):
     # the LED's beam: brightest along the camera's axis (a cone of about 35 degrees), falling off
     # with the square of the distance past about a metre (a small LED, an assumption)
     vrel = [math.atan2(r + 0.5 - H / 2, f) for r in range(H)]
-    def beam(h_ang, v_ang, dist): return 1.0 + light * 3.0 * math.exp(-(h_ang * h_ang + v_ang * v_ang) / 0.38) / (1.0 + (dist / 0.9) ** 2)
+    def beam(h_ang, v_ang, dist, world):
+        g = 1.0 + light * 3.0 * math.exp(-(h_ang * h_ang + v_ang * v_ang) / 0.38) / (1.0 + (dist / 0.9) ** 2)
+        if headlights:
+            off = math.atan2(math.sin(world - th), math.cos(world - th))      # off the rover's heading
+            g += headlights * 2.2 * math.exp(-off * off / 0.45) / (1.0 + (dist / 1.1) ** 2)
+        return g
     for c in range(W):
         rel = math.atan2(W / 2 - c - 0.5, f)
         a = yaw + rel
@@ -160,7 +166,7 @@ def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0):
             v = 0x5a if (int(math.floor(px * 2)) + int(math.floor(py * 2))) & 1 else 0x46
             fog = 1.0 / (1.0 + 0.12 * g)
             v = int(v * fog + 0x14 * (1 - fog))
-            if light: v = min(255, int(v * beam(rel, vrel[r], g)))
+            if light or headlights: v = min(255, int(v * beam(rel, vrel[r], g, a)))
             i = (r * W + c) * 3; buf[i] = v; buf[i + 1] = v; buf[i + 2] = v + 4 if v < 251 else v
         hits = []
         for k, ((ax, ay), (bx, by)) in enumerate(SEGS):
@@ -177,7 +183,7 @@ def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0):
             d = t * cr
             r0 = max(0, int(hz - f * (h - CAM_Z) / d)); r1 = min(H, int(hz + f * CAM_Z / d) + 1)
             if r0 >= r1: continue
-            fog = 1.0 / (1.0 + 0.12 * t); lit = (0.55 + 0.45 * n) * fog * (beam(rel, 0.0, t) if light else 1.0)
+            fog = 1.0 / (1.0 + 0.12 * t); lit = (0.55 + 0.45 * n) * fog * (beam(rel, 0.0, t, a) if light or headlights else 1.0)
             col = bytes((min(255, int(cr0 * lit + 0x14 * (1 - fog))), min(255, int(cg0 * lit + 0x18 * (1 - fog))), min(255, int(cb0 * lit + 0x1e * (1 - fog)))))
             for r in range(r0, r1):
                 i = (r * W + c) * 3; buf[i:i + 3] = col
@@ -187,8 +193,8 @@ def camera_ppm(r):
     with r.lock:
         x, y, th = r.x, r.y, r.th
         pan, tilt = -math.radians(r.pt[0]), math.radians(r.pt[1])   # render_camera: pan + left
-        light = r.led[1]
-    return b"P6\n%d %d\n255\n" % (CAM_W, CAM_H) + render_camera(x, y, th, pan, tilt, light)
+        light, headlights = r.led[1], r.led[0]
+    return b"P6\n%d %d\n255\n" % (CAM_W, CAM_H) + render_camera(x, y, th, pan, tilt, light, headlights)
 
 def lidar_loop(r, host, port):
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
