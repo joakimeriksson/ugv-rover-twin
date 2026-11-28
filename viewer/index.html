@@ -61,6 +61,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0f1216);
 scene.fog = new THREE.Fog(0x0f1216, 6, 18);
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.01, 100);
+camera.layers.enable(1);                               // the main view also draws the helpers (layer 1)
 camera.position.set(-1.2, -1.2, 0.9);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0, 0.08); controls.enableDamping = true;
@@ -108,15 +109,18 @@ const lamps = ["3d_camera_link", "pt_camera_link"].map(link => {
   scene.add(beam);
   return { link, spot, lens, beam };
 });
-// where the pan-tilt camera looks: its field of view as a wire pyramid (120 degrees wide, 4:3), 0.35 m long
+// where the pan-tilt camera looks: its field of view as a wire pyramid (120 degrees wide, 4:3), 0.16 m long
 const fovGeo = (() => {
-  const L = 0.35, hw = L * Math.tan(60 * Math.PI / 180), hh = hw * 3 / 4, c = [[L, hw, hh], [L, -hw, hh], [L, -hw, -hh], [L, hw, -hh]];
+  const L = 0.16, hw = L * Math.tan(60 * Math.PI / 180), hh = hw * 3 / 4, c = [[L, hw, hh], [L, -hw, hh], [L, -hw, -hh], [L, hw, -hh]];
   const pts = []; for (const k of c) pts.push(0, 0, 0, ...k);
   for (let i = 0; i < 4; i++) pts.push(...c[i], ...c[(i + 1) % 4]);
   const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3)); return g;
 })();
-const camFov = new THREE.LineSegments(fovGeo, new THREE.LineBasicMaterial({ color: 0x59c2ff, transparent: true, opacity: 0.9 }));
+const camFov = new THREE.LineSegments(fovGeo, new THREE.LineBasicMaterial({ color: 0x59c2ff, transparent: true, opacity: 0.75 }));
 scene.add(camFov);
+// helpers (the view pyramid, the beams) are drawn in the main view only, not in the camera windows
+const HELPERS = 1;
+camFov.layers.set(HELPERS); lamps.forEach(l => l.beam.layers.set(HELPERS));
 const roverLinks = {};
 const vec = s => (s || "0 0 0").trim().split(/\s+/).map(Number);
 const place = (obj, origin) => {
