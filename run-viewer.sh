@@ -10,6 +10,8 @@
 #                               its control page (app.py, port 5000) opens at http://127.0.0.1:5050/
 #   GPU=1 ...                   ... with the GA10B GPU model: NVIDIA's nvmap/nvgpu load, and the
 #                               ROS 2 container (NVIDIA container runtime) starts
+#   ROS=1 ...                   ... (implies GPU=1) Waveshare's ROS 2 stack instead of their app:
+#                               scripts/waveshare-ros.txt; their ROS web UI opens at http://127.0.0.1:5100/
 #
 # Inputs as run-link.sh (SBC_EMU, ESP32SIM, ESP32_ROM); HTTP (default 127.0.0.1:8000).
 set -eu
@@ -39,12 +41,14 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
     # Waveshare's own Jetson Orin image (UGV_Rover_jetson_ros2.img, from their UGV Rover Jetson
     # Orin ROS2 wiki), unmodified: its kernel (extracted by scripts/waveshare-kernel.sh), its disk as a
     # copy-on-write USB drive. Their app (ugv_jetson/app.py) starts from cron and opens /dev/ttyTHS1.
+    if [ "${ROS:-0}" = 1 ]; then GPU=1; ORIN_SCRIPT=${ORIN_SCRIPT:-$here/scripts/waveshare-ros.txt}; fi
     k=$here/cache/waveshare-orin
     test -s "$k/Image" || sh "$here/scripts/waveshare-kernel.sh" "$WAVESHARE_IMAGE" "$k"
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
         --bpmp on $([ "${GPU:-0}" = 1 ] && echo --gpu on) --uart-driver tegra --rover-uart 127.0.0.1:5500 \
         --usb-drive "$WAVESHARE_IMAGE" --kernel "$k/Image" \
         --net nat --hostfwd "tcp:127.0.0.1:${APP_PORT:-5050}-:5000" \
+        $([ "${ROS:-0}" = 1 ] && echo --hostfwd tcp:127.0.0.1:5100-:5100 --hostfwd tcp:127.0.0.1:5001-:5001) \
         --usb-serial 127.0.0.1:5700 --camera-source "http://$HTTP/camera.ppm" \
         --append "earlycon=pl011,mmio32,0x031d0000 console=ttyAMA0,115200 root=PARTUUID=$(cat "$k/partuuid") rw rootwait rootfstype=ext4 net.ifnames=0" \
         ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"

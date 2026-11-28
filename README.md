@@ -81,11 +81,36 @@ The lidar is there too. `sim.py --lidar` serves the simulated scan as the D500's
 USB serial port, `/dev/ttyACM0` at 230400 baud, which Waveshare's `ld19.launch.py` opens.
 Angles follow the URDF's lidar mount (turned +90°) and the driver's `laser_scan_dir: True`.
 
-Waveshare's ROS 2 workspace (`~/ugv_ws`) runs in a Docker container (an `nvidia/cuda:11.8`
-Ubuntu 22.04 image), not on the host system. Starting it under emulation has not been tried yet,
-so their ROS nodes (lidar, SLAM, navigation) have not run here.
+Waveshare's ROS 2 workspace (`~/ugv_ws`) runs in their Docker container `ugv_jetson_ros_humble`
+(an `nvidia/cuda:11.8` Ubuntu 22.04 image with ROS 2 Humble), which starts at boot. It uses
+NVIDIA's container runtime, which needs the GPU stack: with `GPU=1` the Orin gets sbc-emu's GA10B
+model, the image's own `nvmap` and `nvgpu` modules load, and the container comes up.
 
-Not there yet: the ROS 2 container, the pan-tilt servos.
+```sh
+ROS=1 WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
+```
+
+`scripts/waveshare-ros.txt` does what their README says: it stops their app (it holds
+`/dev/ttyTHS1`), then starts `ugv_bringup bringup_lidar.launch.py` (chassis driver, LD19 lidar, rf2o
+laser odometry, odometry) and `ugv_web_app` (vizanti) in the container. Vizanti, their ROS web UI,
+opens at http://127.0.0.1:5100/ (rosbridge on 5001).
+
+Checked with ROS's own tools in the container: `/scan` carries the simulated lidar, `/odom` follows
+the ESP32's wheel odometry, and `/cmd_vel` drives the simulated rover. After a 0.2 m/s run, `/odom`
+said (2.123, -0.346) where the simulation's truth was (2.120, -0.383).
+
+Two details of Waveshare's software show up here as they would on the robot:
+- The firmware's `T:13` (ROS velocity) does not reset its 3 s heartbeat, so the last `/cmd_vel` holds
+  until the next one: publish a zero twist to stop.
+- Their ldlidar node publishes 0..2π while rf2o assumes a centred scan, so rf2o's translation is
+  mirrored. Its rotation, which their launch uses ("lidar as IMU"), is unaffected.
+
+Limits: the emulated Orin runs its 6 cores on one host thread, far slower than the real Orin.
+Under ROS's load its clock falls behind and then catches up in jumps, so the lidar node reports
+timeouts and `/scan` arrives at ~4 Hz instead of 10.
+
+Not there yet: the pan-tilt servos (the image is set up without the pan-tilt module: `config.yaml`
+`module_type: 0`), real-time speed for the ROS stack.
 
 `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.

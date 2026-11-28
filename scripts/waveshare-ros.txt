@@ -1,0 +1,18 @@
+# Waveshare's ROS 2 stack on their image, as their ugv_ws README runs it (needs GPU=1: the
+# container uses NVIDIA's runtime). Their app holds /dev/ttyTHS1, so it is stopped first, as on the
+# robot. Then, in the ugv_jetson_ros_humble container: the chassis, lidar and odometry
+# (ugv_bringup bringup_lidar.launch.py) and the web UI (ugv_web_app: vizanti on 5100, rosbridge on
+# 5001; run-viewer.sh forwards both). The console then stays with the script (sbc-emu ends when a
+# script does), so the last step waits.
+wait-serial login:
+serial jetson\r
+wait-serial Password:
+serial jetson\r
+wait-serial $ 
+serial until pgrep -f ugv_jetson/app.py >/dev/null; do sleep 2; done; sleep 5; pkill -f ugv_jetson/app.py; until echo jetson | sudo -S -p '' docker ps --format '{{.Names}}' | grep -q ros_humble; do sleep 2; done; echo "CONTAINER_" "UP"\r
+wait-serial CONTAINER_ UP
+serial D() { echo jetson | sudo -S -p '' docker exec -d ugv_jetson_ros_humble bash -c "export UGV_MODEL=ugv_rover LDLIDAR_MODEL=ld19; source /opt/ros/humble/setup.bash; source /home/ws/ugv_ws/install/setup.bash; exec $1"; }\r
+serial D 'ros2 launch ugv_bringup bringup_lidar.launch.py > /tmp/bringup.log 2>&1'; D 'ros2 launch ugv_web_app bringup.launch.py host:=0.0.0.0 > /tmp/web.log 2>&1'; echo "ROS_" "STARTED"\r
+wait-serial ROS_ STARTED
+serial sleep 999999\r
+wait-serial NEVER_
