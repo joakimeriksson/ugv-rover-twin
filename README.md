@@ -62,8 +62,10 @@ WAVESHARE_IMAGE=~/Downloads/UGV_Rover_jetson_ros2.img sh run-viewer.sh
                             # ... the Orin boots Waveshare's own image instead (login jetson/jetson)
 ```
 
-`viewer/sim.py` is the world: skid-steer physics with wheel slip and collisions against the room
-and boxes, the IMU's pose and rates and the battery fed back to the firmware, and a 360° lidar
+`viewer/sim.py` is the world: skid-steer physics (motor forces, the body's mass, and the sideways
+tyre scrub a turn must overcome, 0.25 N·m: the firmware's wheel PIDs see each speed as 0 or
+0.38 m/s, one encoder pulse per ~1 ms loop, and thrash; with too little scrub that thrashing steered
+the rover off a straight line) with wheel slip and collisions against the room and boxes, the IMU's pose and rates and the battery fed back to the firmware, and a 360° lidar
 raycast. It also sits on the UART wire between the Orin and the ESP32, passing the bytes through
 and letting the page drive as a second host. The page draws Waveshare's rover model (URDF and STL
 meshes from [ugv_ws](https://github.com/waveshareteam/ugv_ws), Apache-2.0, fetched by
@@ -84,10 +86,17 @@ forwarded to the host's 5050 (`APP_PORT`). macOS's AirPlay Receiver holds port 5
 image has booted (about a minute), Waveshare's control page opens at http://127.0.0.1:5050/ and
 drives the simulated rover.
 
-The page's video is the simulated pan-tilt camera. `sim.py` renders it (a column raycaster over
-the same room, from the URDF's camera mount) and serves it at `/camera.ppm`. sbc-emu's
+The page's video is the simulated pan-tilt camera, a picture of the very scene the 3D page shows:
+`run-viewer.sh` opens the page headless in Chrome in camera mode (`/?camera=1`: the same three.js
+scene, drawn from the pan-tilt camera, 640×480, 120° wide, without the page's helpers), which sends
+each frame to `sim.py` (`/camera_frame`, raw RGB, about 15 a second). Another renderer (Godot, say)
+can feed the same endpoint. Without one (`CAMERA_RENDER=0`, or no Chrome) `sim.py`'s own column
+raycaster over the same room stands in. `sim.py` serves the picture at `/camera.ppm`. sbc-emu's
 `--camera-source` feeds that to the emulated USB webcam. The image's `uvcvideo` driver makes it
-`/dev/video0`, and Waveshare's app reads it with OpenCV and streams it as MJPEG. Its battery readout shows 100 times the
+`/dev/video0`, and Waveshare's app reads it with OpenCV and streams it as MJPEG. Keep one
+view of their page open: every viewer's stream reads the one `cv2.VideoCapture` without a lock, so
+with two the reads fail, the app reopens the camera, and both get a frame every few seconds (as it
+would on the robot). Its battery readout shows 100 times the
 voltage: Waveshare's ROS firmware reports centivolts (`ugv_advance.h`: `loadVoltage_V * 100`) and
 their Jetson app shows the number as volts. Both are unmodified, so a real rover with this
 firmware and app would show the same.
@@ -151,7 +160,7 @@ the ESP32 as `{"T":900,"main":2,"module":0}` at boot). Set `module_type: 2` ther
 rover, or send `{"T":900,"main":2,"module":2}`, and the gimbal commands (`T:133`/`T:134`, their
 page's pan-tilt controls, ROS's joint states via ugv_driver) move it.
 
-`run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
+The twin runs until stopped (`TIMEOUT`, seconds, default a week). `run-link.sh` names its inputs at the top (the sbc-emu and esp32sim checkouts, the ESP32 ROM).
 Logs go to `out/`.
 
 ## Layout
@@ -173,7 +182,7 @@ initrd and command line as their extlinux.conf gives them, app, ROS 2 container)
 | LED lights (IO4, IO5) | yes | the beam's spread and fall-off are assumed |
 | Jetson ↔ ESP32 UART (`/dev/ttyTHS1`) | yes | |
 | Lidar (LD19 protocol on `/dev/ttyACM0`) | yes | the pan-tilt mast behind it is a 5 cm post (its sector, device angles 245–295°, falls inside the 225–315° Waveshare's driver masks); range noise is assumed |
-| USB webcam (`/dev/video0`, YUYV + MJPEG, 3 sizes) | yes | a rendered world |
+| USB webcam (`/dev/video0`, YUYV + MJPEG, 3 sizes) | yes | a rendered world (the 3D page's scene) |
 | USB sound card (ALSA card 3) | yes | `snd_usb_audio.index=3` stands in for the Orin's HDA/APE cards and the webcam's mic |
 | Wi-Fi `wlan0` (AccessPopup hotspot, joining) | yes | a Broadcom BCM4350 (brcmfmac) in place of the RTL8822CE |
 | Onboard Ethernet (RTL8111 on PCIe C8, `r8168`) | yes | MAC is locally administered; link always 1 Gbps |
