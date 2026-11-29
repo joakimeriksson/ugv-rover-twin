@@ -91,7 +91,7 @@ if [ -n "${WAVESHARE_IMAGE:-}" ]; then
         --usb-audio --audio-out "$out/rover-audio.wav" --wifi "${WIFI:-rover-lab:rover-lab-pass}" \
         --usb-device-fwd tcp:127.0.0.1:2222-:22 --usb-device-serial 127.0.0.1:5800 \
         --initrd "$k/initrd" --append "$(cat "$k/append") snd_usb_audio.index=3" \
-        ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-3600}" 2>&1 | tee "$out/orin.log"
+        ${ORIN_SCRIPT:+--script "$ORIN_SCRIPT"} --timeout "${TIMEOUT:-604800}" 2>&1 | tee "$out/orin.log"
 elif [ "${ORIN:-0}" = 1 ]; then
     "$SBC_EMU/target/release/sbc-emu" run --board jetson-orin-nano-4gb \
         --bpmp on --uart-driver tegra --rover-uart 127.0.0.1:5500 \
