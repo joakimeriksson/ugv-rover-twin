@@ -20,6 +20,7 @@
   .pip { position: fixed; color: var(--dim); font-size: 11px; text-align: right; }
   .log { position: fixed; bottom: 16px; right: 16px; width: min(420px, calc(100vw - 64px)); max-height: 30vh; overflow: hidden; background: var(--panel); border: 1px solid #2a313b; border-radius: 8px; padding: 10px 14px; color: var(--dim); white-space: pre-wrap; word-break: break-all; font-size: 11px; }
   @media (max-width: 700px) { .log { display: none; } }
+  body.cam .hud, body.cam .keys, body.cam .log, body.cam .pip { display: none; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -54,9 +55,14 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
 const WHEEL_R = 0.04;
+// ?camera=1: the same scene, drawn only from the pan-tilt camera (no helpers), each frame sent to the
+// simulation as the Orin's USB camera picture (sim.py /camera_frame). run-viewer.sh opens it headless.
+const CAM = new URLSearchParams(location.search).has("camera"), CAM_W = 640, CAM_H = 480;
+if (CAM) document.body.classList.add("cam");
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);               // ROS: z up, x forward
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+if (CAM) { renderer.setPixelRatio(1); renderer.setSize(CAM_W, CAM_H); }
+else { renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight); }
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -73,7 +79,7 @@ camera.position.set(-1.2, -1.2, 0.9);
 const controls = new OrbitControls(camera, renderer.domElement);
 window.roverView = { camera, controls };                // for scripted views (tests, screenshots)
 controls.target.set(0, 0, 0.08); controls.enableDamping = true;
-addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+if (!CAM) addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
 scene.add(new THREE.HemisphereLight(0xe8eefc, 0x2a2622, 0.45));
 const sun = new THREE.DirectionalLight(0xfff6e8, 2.4);                 // a warm ceiling light, slightly off-axis
@@ -83,15 +89,17 @@ Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4 });
 scene.add(sun, sun.target);
 // polished concrete: a procedural texture (mottling and fine speckle), repeated every metre
 function concrete(size = 512) {
+  let seed = 0x5eed;                                    // seeded: every page (the view, the camera) draws the same floor
+  const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const c = document.createElement("canvas"); c.width = c.height = size; const g = c.getContext("2d");
   g.fillStyle = "#7d7a75"; g.fillRect(0, 0, size, size);
   for (let i = 0; i < 900; i++) {           // soft blotches
-    const x = Math.random() * size, y = Math.random() * size, r = 8 + Math.random() * 40, v = 110 + Math.random() * 30;
+    const x = rnd() * size, y = rnd() * size, r = 8 + rnd() * 40, v = 110 + rnd() * 30;
     const grad = g.createRadialGradient(x, y, 0, x, y, r); grad.addColorStop(0, `rgba(${v},${v - 3},${v - 8},0.10)`); grad.addColorStop(1, "rgba(0,0,0,0)");
     g.fillStyle = grad; g.fillRect(x - r, y - r, 2 * r, 2 * r);
   }
   const img = g.getImageData(0, 0, size, size);
-  for (let i = 0; i < img.data.length; i += 4) { const n = (Math.random() - 0.5) * 14; img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
+  for (let i = 0; i < img.data.length; i += 4) { const n = (rnd() - 0.5) * 14; img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
   g.putImageData(img, 0, 0);
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(40, 40);
   t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); return t;
@@ -310,8 +318,20 @@ addEventListener("blur", () => keys.clear());
 
 // --- render: ease toward the latest feedback (it arrives at the firmware's rate) ---
 const clock = new THREE.Clock(); const prev = new THREE.Vector3();
+if (CAM) for (const o of [trail, scanPts, odoTrail, ghost, grid]) o.visible = false;
+let camBusy = false, camLast = 0;
+const camPx = new Uint8Array(CAM_W * CAM_H * 4), camRgb = new Uint8Array(CAM_W * CAM_H * 3);
+function sendCamera() {                                 // the drawing buffer, bottom-up RGBA -> top-down RGB
+  const gl = renderer.getContext(); gl.readPixels(0, 0, CAM_W, CAM_H, gl.RGBA, gl.UNSIGNED_BYTE, camPx);
+  for (let y = 0; y < CAM_H; y++) {
+    const s = (CAM_H - 1 - y) * CAM_W * 4, d = y * CAM_W * 3;
+    for (let x = 0; x < CAM_W; x++) { camRgb[d + 3 * x] = camPx[s + 4 * x]; camRgb[d + 3 * x + 1] = camPx[s + 4 * x + 1]; camRgb[d + 3 * x + 2] = camPx[s + 4 * x + 2]; }
+  }
+  camBusy = true;
+  fetch("camera_frame", { method: "POST", body: camRgb }).catch(() => {}).finally(() => { camBusy = false; });
+}
 renderer.setAnimationLoop(() => {
-  const k = 1 - Math.exp(-clock.getDelta() * 12);
+  const k = CAM ? 1 : 1 - Math.exp(-clock.getDelta() * 12);
   let dth = target.th - shown.th; dth = Math.atan2(Math.sin(dth), Math.cos(dth));
   shown.x += (target.x - shown.x) * k; shown.y += (target.y - shown.y) * k; shown.th += dth * k;
   shown.odl += (target.odl - shown.odl) * k; shown.odr += (target.odr - shown.odr) * k;
@@ -345,6 +365,15 @@ renderer.setAnimationLoop(() => {
   $("link").classList.toggle("on", live);
   $("rate").textContent = live ? `${(fbTimes.length / 2).toFixed(0)} Hz` : "waiting";
   controls.update();
+  if (CAM) {                                            // the pan-tilt camera only, about 15 frames/s
+    const now = performance.now(); if (camBusy || now - camLast < 66) return; camLast = now;
+    const p = pips[0], l = roverLinks[p.link]; if (!l) return;
+    l.getWorldPosition(p.cam.position); p.cam.quaternion.copy(rover.quaternion)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -pt[0] * Math.PI / 180))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -pt[1] * Math.PI / 180)).multiply(toCam);
+    renderer.setScissorTest(false); renderer.setViewport(0, 0, CAM_W, CAM_H); renderer.render(scene, p.cam);
+    sendCamera(); return;
+  }
   renderer.setScissorTest(false); renderer.setViewport(0, 0, innerWidth, innerHeight); renderer.render(scene, camera);
   const pw = Math.round(Math.min(320, innerWidth * 0.3)), ph = Math.round(pw * 3 / 4);
   pips.forEach((p, i) => {

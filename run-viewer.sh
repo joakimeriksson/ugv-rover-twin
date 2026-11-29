@@ -46,7 +46,17 @@ test -s "$here/viewer/model/ugv_rover.urdf" || sh "$here/viewer/fetch-model.sh"
 esp=$!
 python3 "$here/viewer/sim.py" --esp 127.0.0.1:5501 --orin 127.0.0.1:5500 --board 127.0.0.1:5600 --lidar 127.0.0.1:5700 --http "$HTTP" > "$out/sim.log" 2>&1 &
 sim=$!
-trap 'kill $esp $sim 2>/dev/null || true' EXIT INT TERM
+# The camera picture: the 3D page's camera mode renders the scene the page shows from the pan-tilt camera
+# and sends it to sim.py, in a headless Chrome with its own profile (CAMERA_RENDER=0: the raycaster instead).
+cam=""
+chrome="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+if [ "${CAMERA_RENDER:-1}" = 1 ] && [ -x "$chrome" ]; then
+    "$chrome" --headless=new --user-data-dir="$out/camera-chrome" --no-first-run --mute-audio \
+        --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows \
+        --window-size=640,480 "http://$HTTP/?camera=1" > "$out/camera.log" 2>&1 &
+    cam=$!
+fi
+trap 'kill $esp $sim $cam 2>/dev/null || true' EXIT INT TERM
 sleep 1
 echo "open http://$HTTP/  (logs in $out/)"
 [ "${NO_OPEN:-0}" = 1 ] || { command -v open >/dev/null && open "http://$HTTP/"; } || true

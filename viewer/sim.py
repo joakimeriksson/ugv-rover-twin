@@ -201,12 +201,28 @@ def render_camera(x, y, th, pan=0.0, tilt=0.0, light=0.0, headlights=0.0):
                 i = (r * W + c) * 3; buf[i:i + 3] = col
     return bytes(buf)
 
+# The camera picture is OUT_W x OUT_H. The 3D page's camera mode (index.html?camera=1, opened headless by
+# run-viewer.sh) renders the very scene the page shows from the pan-tilt camera and POSTs each frame here
+# (/camera_frame, raw RGB). While none is fresh, the raycaster above stands in, doubled to the same size.
+OUT_W, OUT_H = 2 * CAM_W, 2 * CAM_H
+FRAME_FRESH = 1.0                                     # s a page frame stays the picture
+
+def double(rgb, w, h):
+    out = []
+    for y in range(h):
+        row = rgb[y * w * 3:(y + 1) * w * 3]
+        wide = b"".join(row[i:i + 3] * 2 for i in range(0, len(row), 3))
+        out += (wide, wide)
+    return b"".join(out)
+
 def camera_ppm(r):
     with r.lock:
         x, y, th = r.x, r.y, r.th
         pan, tilt = -math.radians(r.pt[0]), math.radians(r.pt[1])   # render_camera: pan + left
         light, headlights = r.led[1], r.led[0]
-    return b"P6\n%d %d\n255\n" % (CAM_W, CAM_H) + render_camera(x, y, th, pan, tilt, light, headlights)
+        frame = r.cam_frame if time.monotonic() - r.cam_frame_t < FRAME_FRESH else None
+    if frame is None: frame = double(render_camera(x, y, th, pan, tilt, light, headlights), CAM_W, CAM_H)
+    return b"P6\n%d %d\n255\n" % (OUT_W, OUT_H) + frame
 
 def lidar_loop(r, host, port):
     srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -235,6 +251,7 @@ class World:
         self.pt = [0.0, 0.0]                      # gimbal pan, tilt (degrees, firmware convention)
         self.led = [0.0, 0.0]                     # LED lights IO4, IO5 (0..1)
         self.clients = []
+        self.cam_frame, self.cam_frame_t = None, 0.0      # the latest picture from the 3D page's camera mode
         self.last_cmd = {"src": "-", "line": ""}
         self.reset()
 
@@ -435,14 +452,14 @@ def make_handler(r, root):
         def end_headers(self):
             self.send_header("Cache-Control", "no-store"); super().end_headers()
         def do_GET(self):
-            if self.path == "/camera.ppm":                  # the camera, ~10 frames/s until the reader goes
+            if self.path == "/camera.ppm":                  # the camera, ~15 frames/s until the reader goes
                 self.send_response(200)
                 self.send_header("Content-Type", "image/x-portable-pixmap"); self.end_headers()
                 try:
                     while True:
                         t0 = time.monotonic()
                         self.wfile.write(camera_ppm(r)); self.wfile.flush()
-                        time.sleep(max(0.0, 0.1 - (time.monotonic() - t0)))
+                        time.sleep(max(0.0, 1 / 15 - (time.monotonic() - t0)))
                 except OSError: pass
                 return
             if self.path != "/events": return super().do_GET()
@@ -462,6 +479,11 @@ def make_handler(r, root):
                 with r.lock: r.clients.remove(q)
         def do_POST(self):
             n = int(self.headers.get("Content-Length") or 0)
+            if self.path == "/camera_frame":
+                if n != OUT_W * OUT_H * 3: self.send_error(400); return
+                data = self.rfile.read(n)
+                with r.lock: r.cam_frame, r.cam_frame_t = data, time.monotonic()
+                self.send_response(204); self.end_headers(); return
             if self.path == "/reset":
                 with r.lock: r.reset()
                 self.send_response(204); self.end_headers(); return
