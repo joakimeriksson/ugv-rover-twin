@@ -38,7 +38,13 @@ DEAD, FULL, TAU = 23 / 255, 1.3, 0.05
 # SCRUB (Coulomb), so brief small differences between the wheel PIDs do not steer it.
 MASS, F_MAX = 2.0, 2.0 * 1.3 / (2 * 0.15)       # kg, N per side
 YAW_I = MASS * (0.20 ** 2 + 0.17 ** 2) / 12      # kg m^2, a 0.20 m x 0.17 m box
-SCRUB = 0.10                                     # N m to make the tyres slide sideways
+# N m to make the tyres slide sideways. Yawing drags the front and rear tyres sideways: about
+# mu * (2/3 of the weight on them) * their distance from the centre (0.0855 m), so mu ~ 0.25 (rubber
+# sliding on a smooth floor) gives 0.25 N m. Measured against replays of the firmware's own drive
+# traces: its wheel PIDs see each speed as 0 or 0.38 m/s (one encoder pulse per ~1 ms loop) and thrash;
+# at 0.10 that thrashing steered the rover 8-13 deg per 5 s of "straight" driving, at 0.25 under 2 deg,
+# while spinning in place still works (duty 0.3: 66 deg/2 s open loop, more under the PIDs).
+SCRUB = 0.25
 RADIUS = 0.16                    # body footprint for collisions
 LIDAR_X, LIDAR_RANGE, RAYS = 0.04, 12.0, 360
 # The rover's own pan-tilt mast stands in the lidar's plane behind it (URDF: pt_base_link at
