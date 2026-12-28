@@ -1,0 +1,17 @@
+# 05 — the fail vector.  Driving 4 m along x hits the box at (3.6, 0); the invariant is MEANT to be hit.
+# Expected result: verdict fail, termination_reason assertion_failed, exit 1, the conditions entry of
+# the invariant carrying the pose event that hit it.  The spec has negative vectors only hand-written;
+# this would be a recorded one.   Gaps: G2, G6 (the checker must know pose has `bumped`).
+title: "wall bump (expected to fail)"
+simulator: roversim
+expected_verdict: fail            # a hint for the vector's meta.json, not a protocol field
+timeout: { simulation_ms: 300000, wall_ms: 600000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 1, text: "TEGRA234_BOOT_OK" }
+    then:
+      - { name: orin.shell, args: { line: "exec 3<>/dev/ttyTHS1; stty raw -echo 115200 <&3; (cat <&3 >/dev/null &); (while :; do printf '{\"T\":1,\"L\":0.3,\"R\":0.3}\\n' >&3; sleep 0.5; done) &" } }
+  - event_match: { type: pose, node: 3, where: { x: { ">=": 4.0 } }, within_ms: 20000 }   # never reached
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }

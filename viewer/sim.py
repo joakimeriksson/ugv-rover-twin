@@ -243,8 +243,29 @@ def lidar_loop(r, host, port):
         c.close()
         print("[sim] lidar reader disconnected", flush=True)
 
+class Events:
+    """An NDJSON stream of what the simulation sees, for scripts/agent-run.py's run
+    directory: the Orin's command lines (node 1), the ESP32's UART lines (node 2) and the
+    physics' pose (node 3, 10 Hz).  `t` is time.monotonic() in nanoseconds, the clock the
+    orchestrator stamps the consoles with; it rebases every stream to the run's start."""
+    ORIN, ESP32, WORLD, PAGE = 1, 2, 3, 4
+
+    def __init__(self, path):
+        self.f = open(path, "w") if path else None
+        self.lock = threading.Lock()
+
+    def emit(self, node, kind, **fields):
+        if self.f is None: return
+        rec = {"t": time.monotonic_ns(), "node": node, "type": kind}
+        rec.update(fields)
+        line = json.dumps(rec, separators=(",", ":")) + "\n"
+        with self.lock:
+            self.f.write(line); self.f.flush()
+
+
 class World:
-    def __init__(self):
+    def __init__(self, events=None):
+        self.events = events or Events(None)
         self.lock = threading.Lock()
         self.esp = None; self.orin_q = None; self.orin = False; self.board = False
         self.dropped_lines = 0                    # ESP32 lines the Orin did not read in time
@@ -253,6 +274,7 @@ class World:
         self.clients = []
         self.cam_frame, self.cam_frame_t = None, 0.0      # the latest picture from the 3D page's camera mode
         self.last_cmd = {"src": "-", "line": ""}
+        self.pack = 11.8                          # the pack's open-circuit volts (POST /battery)
         self.reset()
 
     def reset(self):
@@ -276,6 +298,9 @@ class World:
         try: esp.sendall(line)
         except OSError: return False
         self.last_cmd = {"src": src, "line": line.decode(errors="replace").strip()[:120]}
+        for one in line.decode(errors="replace").splitlines():
+            if one.strip():
+                self.events.emit(Events.ORIN if src == "orin" else Events.PAGE, "log", line=one.strip()[:400])
         return True
 
     # --- physics ---
@@ -299,11 +324,20 @@ class World:
             half = self.w * TRACK * SLIP / 2
             self.wheel = [self.v - half, self.v + half]
             if all(x == 0 for x in u) and abs(self.v) < 1e-3 and abs(self.w) < 1e-3: self.v = self.w = 0.0; self.wheel = [0.0, 0.0]
-        v, w = (self.v, self.w) if not self.bumped else (0.0, 0.0)
-        th = self.th + w * dt
-        nx, ny = self.x + v * math.cos(th) * dt, self.y + v * math.sin(th) * dt
-        self.bumped = collides(nx, ny)
-        if self.bumped: nx, ny = self.x, self.y       # blocked: the wheels spin, the body stays
+        if self.bumped:
+            # held while the wheels still push the body into the obstacle: probe the motion they ask
+            # for.  (Testing the held position instead cleared the flag on every other step, so the
+            # 10 Hz pose samples, every 20th step, never showed a bump.)
+            vi, th, w = (self.wheel[0] + self.wheel[1]) / 2, self.th, 0.0
+            probe = math.copysign(max(abs(vi) * dt, 1e-3), vi)
+            self.bumped = abs(vi) > 1e-3 and collides(self.x + probe * math.cos(th), self.y + probe * math.sin(th))
+            nx, ny = self.x, self.y
+        else:
+            w = self.w
+            th = self.th + w * dt
+            nx, ny = self.x + self.v * math.cos(th) * dt, self.y + self.v * math.sin(th) * dt
+            self.bumped = collides(nx, ny)
+            if self.bumped: nx, ny = self.x, self.y       # blocked: the wheels spin, the body stays
         vx, vy = (nx - self.x) / dt, (ny - self.y) / dt
         a = 1 - math.exp(-dt / 0.02)                    # smooth the finite difference a little
         self.ax += ((vx - self.vx) / dt - self.ax) * a; self.ay += ((vy - self.vy) / dt - self.ay) * a
@@ -316,7 +350,7 @@ class World:
         h = self.th / 2
         return json.dumps({"speed": [round(self.wheel[0], 5), round(self.wheel[1], 5)],
                            "q": [math.cos(h), 0, 0, math.sin(h)], "w": [0, 0, self.w],
-                           "a": [self.ax, self.ay, 0], "bat": [round(11.8 - 0.08 * self.amps, 3), round(self.amps, 3)]},
+                           "a": [self.ax, self.ay, 0], "bat": [round(self.pack - 0.08 * self.amps, 3), round(self.amps, 3)]},
                           separators=(",", ":")) + "\n"
 
     def odometry(self, fb):
@@ -336,6 +370,11 @@ def physics_loop(r):
         time.sleep(max(0.0, t - time.monotonic()))
         with r.lock: r.step(period)
         n += 1
+        if n % (HZ // 10) == 0:                         # 10 Hz: the pose, for the run directory
+            r.events.emit(Events.WORLD, "pose", x=round(r.x, 4), y=round(r.y, 4), th=round(r.th, 4),
+                          v=round(r.v, 4), w=round(r.w, 4), wheel=[round(r.wheel[0], 4), round(r.wheel[1], 4)],
+                          duty=[round(r.duty[0], 3), round(r.duty[1], 3)], bumped=r.bumped,
+                          ox=round(r.ox, 4), oy=round(r.oy, 4), oth=round(r.oth, 4))
         if n % (HZ // 10) == 0:                         # 10 Hz: lidar scan
             ox, oy = r.x + LIDAR_X * math.cos(r.th), r.y + LIDAR_X * math.sin(r.th)
             r.scan = [round(MAST_RAYS[i] if i in MAST_RAYS else ray(ox, oy, r.th + 2 * math.pi * i / RAYS), 3) for i in range(RAYS)]
@@ -407,6 +446,7 @@ def esp_loop(r, host, port):
                     try: oq.put_nowait(line + b"\n")
                     except queue.Full: r.dropped_lines += 1
                 text = line.decode(errors="replace").strip()
+                if text: r.events.emit(Events.ESP32, "log", line=text[:400])
                 if text.startswith("{"):
                     try: msg = json.loads(text)
                     except ValueError: msg = None
@@ -487,6 +527,17 @@ def make_handler(r, root):
             if self.path == "/reset":
                 with r.lock: r.reset()
                 self.send_response(204); self.end_headers(); return
+            if self.path in ("/place", "/battery"):       # scripts/agent-run.py's world.place / world.battery
+                try: body = json.loads(self.rfile.read(n) or b"{}")
+                except ValueError: self.send_error(400); return
+                with r.lock:
+                    if self.path == "/place":
+                        r.reset()
+                        r.x, r.y, r.th = (float(body.get(k, 0.0)) for k in ("x", "y", "th"))
+                        r.ox, r.oy, r.oth = r.x, r.y, r.th
+                    else:
+                        r.pack = float(body["volts"])
+                self.send_response(204); self.end_headers(); return
             if self.path != "/cmd" or not 0 < n <= 512: self.send_error(400); return
             try: msg = json.loads(self.rfile.read(n))
             except ValueError: self.send_error(400); return
@@ -505,8 +556,9 @@ def main():
     ap.add_argument("--board", default="127.0.0.1:5600", help="where esp32sim's board sim= link connects")
     ap.add_argument("--lidar", default="127.0.0.1:5700", help="the D500's byte stream, for sbc-emu's --usb-serial")
     ap.add_argument("--http", default="127.0.0.1:8000")
+    ap.add_argument("--events", help="write what the simulation sees as NDJSON (scripts/agent-run.py)")
     a = ap.parse_args()
-    r = World()
+    r = World(Events(a.events))
     for fn, addr in ((esp_loop, a.esp), (orin_loop, a.orin), (board_loop, a.board), (lidar_loop, a.lidar)):
         threading.Thread(target=fn, args=(r, *hostport(addr)), daemon=True).start()
     threading.Thread(target=physics_loop, args=(r,), daemon=True).start()

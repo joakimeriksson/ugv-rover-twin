@@ -1,0 +1,10 @@
+# 06 — a world action mid-run: the pack drops to 10.5 V and the firmware must report it.
+# Needs world.battery in viewer/sim.py.   Gaps: G1 (json fields of a log line), G9 (action node).
+title: "battery sag"
+simulator: roversim
+timeout: { simulation_ms: 60000, wall_ms: 300000 }
+expect:
+  - event_match: { type: log, node: 2, where: { json.T: 1001, json.v: { ">": 1100 } } }   # normal pack (v is centivolts)
+    then:
+      - { name: world.battery, node: 3, args: { volts: 10.5 } }
+  - event_match: { type: log, node: 2, where: { json.T: 1001, json.v: { "<": 1070 } }, within_ms: 12000 }   # the firmware reads the INA219 every 10 s (oled_ctrl.h oledInfoUpdate)

@@ -1,0 +1,16 @@
+# 08 — the camera picture rendered from the 3D scene reaches the Orin's /dev/video0.
+# Evidence is a frame the Orin captured, kept as an artifact.   Gaps: G10 (image artifact with node and t).
+title: "camera to Orin"
+simulator: roversim
+config: { orin: { camera: sim }, world: { camera_render: true } }
+timeout: { simulation_ms: 300000, wall_ms: 900000 }
+expect:
+  - log_contains: { node: 1, text: "TEGRA234_BOOT_OK" }
+    then:
+      - { name: orin.shell, args: { line: "v4l2-ctl -d /dev/video0 --stream-mmap --stream-count=60 --stream-to=/tmp/f.raw 2>&1 | tail -1; echo FRAMES_DONE" } }
+  - log_contains: { node: 1, text: "FRAMES_DONE", within_ms: 30000 }
+    then:
+      - { name: orin.export, args: { path: /tmp/f.raw, artifact: { type: image, name: orin-frame } } }  # proposed: pull a guest file
+  - metric: { name: camera_fps_guest, op: ">=", value: 10 }
+# Variant to record as a second vector: two clients on the Waveshare app's /video_feed at once (the app's
+# shared-camera race) — the metric drops; this is the case that fooled us when measured by hand.

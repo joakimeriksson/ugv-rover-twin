@@ -1,0 +1,19 @@
+# 04 — safety: one drive command and then silence; the firmware's 3 s heartbeat (HEART_BEAT_DELAY,
+# ugv_config.h) must stop the motors, and not much earlier.
+# Protocol: within_ms measured from the previous entry's event; not_before_ms.   Gaps: G1, G4 (timing
+# on a wall clock varies, so this one wants repeats).
+title: "heartbeat stop"
+simulator: roversim
+timeout: { simulation_ms: 120000, wall_ms: 300000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 2, text: "\"T\":1001" }           # the ESP32 is up; the Orin is not needed
+    then:
+      - { name: esp32.json, node: 2, not_before_ms: 2000, args: { msg: { T: 1, L: 0.2, R: 0.2 } } }
+  - log_contains: { node: 4, text: "\"T\":1,\"L\":0.2" }    # the command on the wire: the clock starts here
+  - event_match: { type: pose, node: 3, where: { v: { ">": 0.1 } }, within_ms: 1000 }
+  - event_match: { type: pose, node: 3, where: { duty: [0, 0] }, for_ms: 1000, within_ms: 5000 }   # stopped by the heartbeat, and stays stopped (the PID passes through 0 while driving)
+  - metric: { name: heartbeat_stop_after, op: between, value: [2800000000, 3500000000] }   # ns from the command to zero duty
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }

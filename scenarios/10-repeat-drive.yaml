@@ -1,0 +1,6 @@
+# 10 — scenario 02 five times: how much do the numbers move between runs of a free-running composite?
+# Gap G4: repeats without seeds, aggregate.json with per_run.  The verdict passes only if every run did.
+title: "drive straight, repeated"
+simulator: roversim
+include: 02-drive-straight.yaml   # the same config, expect and invariants
+repeat: 5

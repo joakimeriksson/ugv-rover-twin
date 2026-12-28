@@ -1,0 +1,27 @@
+# 12 — emergency stop.  Drive at 0.3 m/s, send T:0 once the rover is up to speed: the motors must stop
+# within half a second and stay stopped.  Then the property a test site asks next: does the stop latch?
+# Waveshare's T:0 only zeroes the goal speed (uart_ctrl.h, emergencyStopProcessing() is the arm's servo
+# torque), so a later T:1 drives again.  The last two entries pin that behaviour: if a firmware update
+# makes the stop latch, this scenario fails and says so.
+# Protocol: then, event_match with for_ms (G18).   Gaps: G1, G18.
+title: "emergency stop"
+simulator: roversim
+timeout: { simulation_ms: 60000, wall_ms: 120000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 2, text: "\"T\":1001" }
+    then:
+      - { name: esp32.json, not_before_ms: 2000, args: { msg: { T: 1, L: 0.3, R: 0.3 } } }
+  - event_match: { type: pose, node: 3, where: { v: { ">": 0.25 } }, within_ms: 3000 }
+    then:
+      - { name: esp32.json, args: { msg: { T: 0 } } }
+  - event_match: { type: pose, node: 3, where: { duty: [0, 0] }, for_ms: 500, within_ms: 1000 }    # stopped, and stays stopped
+  - event_match: { type: pose, node: 3, where: { v: { between: [-0.01, 0.01] } }, within_ms: 1500 }
+    then:
+      - { name: esp32.json, args: { msg: { T: 1, L: 0.3, R: 0.3 } } }
+  - event_match: { type: pose, node: 3, where: { v: { ">": 0.1 } }, within_ms: 2000 }    # not latched: it drives again
+    then:
+      - { name: esp32.json, args: { msg: { T: 1, L: 0, R: 0 } } }
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }
