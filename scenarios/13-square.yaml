@@ -1,0 +1,37 @@
+# 13 — a 1 m square, driven closed-loop by the scenario itself: each `then` switches between straight
+# and turning when the physics' pose crosses a threshold, as a simple waypoint controller would.  No
+# Orin needed.  The metric is how far from the start the rover ends: heading errors of four open-loop
+# turns, overshoot after each switch and tyre scrub add up.  th is unwrapped (it counts turns), so the
+# thresholds climb to 2π.  Each leg is under 3 s, inside the firmware's heartbeat.
+# Protocol: then as a controller, metric.   Gaps: G1, G3, G18.
+title: "drive a 1 m square"
+simulator: roversim
+timeout: { simulation_ms: 90000, wall_ms: 180000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 2, text: "\"T\":1001" }
+    then:
+      - { name: esp32.json, args: { msg: { T: 136, cmd: 10000 } } }      # heartbeat 10 s: a leg may outlast 3 s
+      - { name: esp32.json, not_before_ms: 2000, args: { msg: { T: 1, L: 0.4, R: 0.4 } } }
+  - event_match: { type: pose, node: 3, where: { x: { ">=": 0.9 } }, within_ms: 6000 }
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: -0.15, R: 0.15 } } } ]
+  - event_match: { type: pose, node: 3, where: { th: { ">=": 1.45 } }, within_ms: 5000 }        # ~90°
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: 0.4, R: 0.4 } } } ]
+  - event_match: { type: pose, node: 3, where: { y: { ">=": 0.9 } }, within_ms: 6000 }
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: -0.15, R: 0.15 } } } ]
+  - event_match: { type: pose, node: 3, where: { th: { ">=": 2.95 } }, within_ms: 5000 }                  # ~180°
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: 0.4, R: 0.4 } } } ]
+  - event_match: { type: pose, node: 3, where: { x: { "<=": 0.1 } }, within_ms: 6000 }
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: -0.15, R: 0.15 } } } ]
+  - event_match: { type: pose, node: 3, where: { th: { ">=": 4.6 } }, within_ms: 5000 }      # ~270°
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: 0.4, R: 0.4 } } } ]
+  - event_match: { type: pose, node: 3, where: { y: { "<=": 0.1 } }, within_ms: 6000 }
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: -0.15, R: 0.15 } } } ]
+  - event_match: { type: pose, node: 3, where: { th: { ">=": 6.15 } }, within_ms: 5000 }       # ~360°
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: 0, R: 0 } } } ]
+  - event_match: { type: pose, node: 3, where: { duty: [0, 0] }, for_ms: 500, within_ms: 3000 }
+  - metric: { name: final_pose, path: drift, op: "<", value: 0.3 }
+  - metric: { name: odometry_agreement, path: ratio, op: between, value: [0.9, 1.3] }
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }

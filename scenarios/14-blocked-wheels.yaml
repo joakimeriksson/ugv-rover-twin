@@ -1,0 +1,17 @@
+# 14 — the encoders lie against an obstacle.  Placed 0.35 m in front of the box at (3.6, 0) and driven
+# forward, the rover hits it; the wheels keep turning, so the firmware's odometry keeps counting while
+# the rover stands still.  This is why the Orin's localisation cannot trust wheel odometry alone, and the
+# kind of fault a test site wants on demand.  The bump is the point here, so no bump invariant.
+# Protocol: world.place, then, metric.   Gaps: G1, G3, G18.
+title: "wheels spinning against a box"
+simulator: roversim
+timeout: { simulation_ms: 60000, wall_ms: 120000 }
+actions:
+  - { at_ms: 0, name: world.place, args: { x: 3.1, y: 0.0, th: 0.0 } }
+expect:
+  - log_contains: { node: 2, text: "\"T\":1001" }
+    then: [ { name: esp32.json, not_before_ms: 2000, args: { msg: { T: 1, L: 0.3, R: 0.3 } } } ]
+  - event_match: { type: pose, node: 3, where: { bumped: true }, within_ms: 3000 }
+  - event_match: { type: pose, node: 3, where: { bumped: true }, for_ms: 1500, within_ms: 3000 }   # pushing, wheels turning
+    then: [ { name: esp32.json, args: { msg: { T: 1, L: 0, R: 0 } } } ]
+  - metric: { name: odometry_agreement, path: ratio, op: ">", value: 1.5 }   # encoders count far more than the body moved

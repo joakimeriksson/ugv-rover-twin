@@ -1,0 +1,18 @@
+# 01 — both computers boot and talk over the UART.  The baseline: link-check.txt, as a scenario.
+# Protocol: log_contains on two nodes, all_of, then.   Gaps: G5 (node names), G8 (wall clock).
+title: "boot and UART link"
+simulator: roversim
+timeout: { simulation_ms: 300000, wall_ms: 600000 }   # the Orin's kernel takes ~2 min free-running
+expect:
+  - all_of:                                         # either may come first
+      - log_contains: { node: 1, text: "TEGRA234_BOOT_OK" }
+      - log_contains: { node: 2, text: "\"T\":1001" }   # the ESP32's feedback stream has started
+    then:
+      - { name: orin.shell, args: { line: "exec 3<>/dev/ttyTHS1; stty raw -echo 115200 <&3; (cat <&3 > /tmp/esp.log &); echo LINK_ READY" } }
+  - log_contains: { node: 1, text: "LINK_ READY", within_ms: 10000 }
+    then:
+      - { name: orin.shell, args: { line: "sleep 1; grep -c '\"T\":1001' /tmp/esp.log | sed 's/^/FB_LINES=/'" } }
+  - log_matches: { node: 1, regex: "FB_LINES=[1-9][0-9]*", within_ms: 10000 }   # the Orin reads the feedback
+invariants:
+  - no_event: { type: log, node: 1, text: "Kernel panic" }
+  - no_event: { type: log, node: 2, text: "Guru Meditation" }

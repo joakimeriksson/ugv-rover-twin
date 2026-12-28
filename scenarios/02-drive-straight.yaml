@@ -1,0 +1,22 @@
+# 02 — 2 m straight at 0.3 m/s: the heading holds, the firmware's odometry agrees with the truth.
+# The drive loop runs on the Orin, as on the real rover (it resends faster than the 3 s heartbeat).
+# Protocol: then, metric.   Gaps: G1 (event_match on pose), G2 (no_event where), G3 (metric path), G7.
+title: "drive straight"
+simulator: roversim
+timeout: { simulation_ms: 300000, wall_ms: 600000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 1, text: "TEGRA234_BOOT_OK" }
+    then:
+      - { name: orin.shell, args: { line: "exec 3<>/dev/ttyTHS1; stty raw -echo 115200 <&3; (cat <&3 >/dev/null &); (while :; do printf '{\"T\":1,\"L\":0.3,\"R\":0.3}\\n' >&3; sleep 0.5; done) & echo $! >/tmp/drv" } }
+  - event_match: { type: pose, node: 3, where: { v: { ">": 0.25 } }, within_ms: 3000 }    # up to speed
+  - event_match: { type: pose, node: 3, where: { x: { ">=": 2.0 } }, within_ms: 10000 }   # 2 m reached
+    then:
+      - { name: orin.shell, args: { line: "kill $(cat /tmp/drv); printf '{\"T\":1,\"L\":0,\"R\":0}\\n' >&3" } }
+  - event_match: { type: pose, node: 3, where: { v: { between: [-0.01, 0.01] } }, within_ms: 2000 }   # stopped
+  - event_match: { type: pose, node: 3, where: { th: { between: [-0.0175, 0.0175] }, y: { between: [-0.05, 0.05] } }, within_ms: 1000 }  # within 1° and 5 cm of the line
+  - metric: { name: odometry_agreement, path: ratio, op: between, value: [0.95, 1.05] }
+  - metric: { name: command_to_motion_latency, op: "<", value: 1000000000 }     # under 1 s
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }

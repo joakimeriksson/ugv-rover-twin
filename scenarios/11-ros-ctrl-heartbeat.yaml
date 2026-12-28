@@ -1,0 +1,21 @@
+# 11 — safety: does the 3 s heartbeat also guard T:13, the velocity command ROS drives with?
+# Waveshare's source refreshes lastCmdRecvTime only for T:1 and T:11 (uart_ctrl.h); T:13 (rosCtrl) does
+# not, and heartBeatCtrl() stops the motors only once per stale period.  So: one T:13 and then silence,
+# as when the Orin's ROS node dies mid-drive.  Read from the published source this should FAIL (the
+# rover keeps driving), but on the factory build (cache/factory-fw) it passes: the heartbeat stops a
+# T:13 drive after 3 s.  So the factory build and the published source differ here; with
+# ESP32_FW=source the scenario tells which behaviour a source build has.
+# Protocol: then, event_match with for_ms (G18).   Gaps: G1, G18.
+title: "heartbeat guards ROS velocity commands (T:13)"
+simulator: roversim
+timeout: { simulation_ms: 60000, wall_ms: 120000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 2, text: "\"T\":1001" }
+    then:
+      - { name: esp32.json, not_before_ms: 4000, args: { msg: { T: 13, X: 0.2, Z: 0 } } }   # after the boot-time heartbeat expired once
+  - event_match: { type: pose, node: 3, where: { v: { ">": 0.1 } }, within_ms: 5000 }
+  - event_match: { type: pose, node: 3, where: { duty: [0, 0] }, for_ms: 1000, within_ms: 5000 }   # the heartbeat stops it
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }

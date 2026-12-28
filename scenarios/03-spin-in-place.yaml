@@ -1,0 +1,23 @@
+# 03 — one full turn on the spot, stopped by what the physics sees (a closed loop through `then`).
+# th is unwrapped (viewer/sim.py counts turns), so a full turn is th from 0 up to 2π.
+# Protocol: then.   Gaps: G1, G3.  An IMU heading metric (integrated gz vs truth) is still to come.
+title: "spin in place"
+simulator: roversim
+timeout: { simulation_ms: 300000, wall_ms: 600000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 1, text: "TEGRA234_BOOT_OK" }
+    then:
+      - { name: orin.shell, args: { line: "exec 3<>/dev/ttyTHS1; stty raw -echo 115200 <&3; (cat <&3 >/dev/null &); (while :; do printf '{\"T\":1,\"L\":-0.2,\"R\":0.2}\\n' >&3; sleep 0.5; done) & echo $! >/tmp/drv" } }
+  - event_match: { type: pose, node: 3, where: { w: { ">": 0.5 } }, within_ms: 3000 }      # turning left
+  - event_match: { type: pose, node: 3, where: { th: { ">": 3.0 } }, within_ms: 20000 }    # half a turn
+  - event_match: { type: pose, node: 3, where: { th: { ">=": 6.13 } }, within_ms: 20000 }   # nearly a full turn (2π − 0.15)
+    then:
+      - { name: esp32.json, node: 2, args: { msg: { T: 1, L: 0, R: 0 } } }               # G9: node on the action
+      - { name: orin.shell, args: { line: "kill $(cat /tmp/drv)" } }
+  - event_match: { type: pose, node: 3, where: { w: { between: [-0.02, 0.02] } }, within_ms: 2000 }
+  - event_match: { type: pose, node: 3, where: { x: { between: [-0.05, 0.05] }, y: { between: [-0.05, 0.05] } } }  # turned on the spot
+  - metric: { name: final_pose, path: drift, op: "<", value: 0.05 }   # IMU heading vs truth: a later metric
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }

@@ -1,0 +1,12 @@
+# 07 — the D500 lidar's byte stream reaches the Orin over its USB serial and parses as packets.
+# Protocol: log_matches with a count printed by the guest; a rate metric.   Gaps: G7 (rate kind).
+title: "lidar to Orin"
+simulator: roversim
+config: { orin: { usb_serial: lidar } }
+timeout: { simulation_ms: 300000, wall_ms: 600000 }
+expect:
+  - log_contains: { node: 1, text: "TEGRA234_BOOT_OK" }
+    then:
+      - { name: orin.shell, args: { line: "stty -F /dev/ttyUSB0 raw 230400; timeout 5 cat /dev/ttyUSB0 | od -An -tx1 -v | tr -s ' ' '\\n' | grep -c '^54$' | sed 's/^/LIDAR_HEADERS=/'" } }
+  - log_matches: { node: 1, regex: "LIDAR_HEADERS=([0-9]+)", within_ms: 20000 }
+  - metric: { name: lidar_packets_per_s, op: ">=", value: 400 }   # D500: ~10 rotations/s, ~45 packets each

@@ -1,0 +1,20 @@
+# 09 — the whole stack: ROS 2 on the Orin publishes cmd_vel, ugv_bringup drives the ESP32, the rover moves.
+# The longest boot (Docker + ROS, minutes free-running): wall_ms must be generous, simulation_ms bounds
+# each window.   Gaps: G1, G8 (on a wall clock a slow host shows up as a slow robot).
+title: "ROS teleop"
+simulator: roversim
+timeout: { simulation_ms: 1800000, wall_ms: 3600000 }
+actions:
+  - { at_ms: 0, name: world.reset, args: {} }
+expect:
+  - log_contains: { node: 1, text: "TEGRA234_BOOT_OK" }
+    then:
+      - { name: orin.shell, args: { line: "docker exec ugv_rpi_ros bash -lc 'source /opt/ros/humble/setup.bash; ros2 launch ugv_bringup bringup_lidar.launch.py &' ; echo ROS_ STARTED" } }
+  - log_contains: { node: 1, text: "ROS_ STARTED", within_ms: 600000 }
+  - log_contains: { node: 1, text: "\"T\":13", within_ms: 600000 }    # the bringup's own first command on the wire
+    then:
+      - { name: orin.shell, args: { line: "docker exec ugv_rpi_ros bash -lc 'source /opt/ros/humble/setup.bash; ros2 topic pub -t 30 -r 10 /cmd_vel geometry_msgs/Twist \"{linear: {x: 0.2}}\"'" } }
+  - event_match: { type: pose, node: 3, where: { v: { ">": 0.1 } }, within_ms: 30000 }
+  - metric: { name: command_to_motion_latency, op: "<", value: 2000000000 }
+invariants:
+  - no_event: { type: pose, node: 3, where: { bumped: true } }
